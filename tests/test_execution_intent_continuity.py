@@ -656,6 +656,31 @@ def test_competing_native_attempt_writers_have_one_durable_claim(tmp_path):
     assert len(c.store.events(command)) == 1
 
 
+def test_session_guard_refusal_records_terminal_non_submission(tmp_path):
+    from test_rebalance_service import continuity_case, run_strategy_core
+    from charles_schwab_platform.application.execution_intent_continuity import _IntentSession
+    from quant_platform_kit.execution import SessionGuardRejected
+
+    def refuse(_intent):
+        raise SessionGuardRejected("FUSE_SESSION_BLOCKED")
+
+    case = continuity_case(tmp_path, kind="BUY_LIMIT", fault=refuse)
+    result = run_strategy_core(runtime=case.runtime, config=case.config)
+
+    assert result.submitted_orders == ()
+    assert result.execution["session_guard_rejected"] == "FUSE_SESSION_BLOCKED"
+
+    restored = _IntentSession(
+        case.context, snapshot=case.snapshot, profile_id=case.scope.profile_id
+    )
+    command, events = restored.originals[0]
+    assert command is not None
+    # The broker was never called: no fabricated SUBMITTED event.
+    assert [event.state.value for event in events] == ["claimed", "rejected"]
+    assert events[-1].details["local_refusal"] is True
+    assert events[-1].details["reason"] == "FUSE_SESSION_BLOCKED"
+
+
 @pytest.mark.parametrize("qualification", ["complete", "absent", "same_symbol", "missing_sellable", "incomplete_obligations", "missing_release", "wrong_snapshot"])
 def test_native_independent_reduction_requires_complete_original_resource_facts(tmp_path, qualification):
     from test_rebalance_service import continuity_case, run_strategy_core

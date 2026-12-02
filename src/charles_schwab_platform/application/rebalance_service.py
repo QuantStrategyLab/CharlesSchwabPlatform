@@ -43,6 +43,14 @@ from quant_platform_kit.common.strategy_plugins import attach_strategy_plugin_me
 from quant_platform_kit.strategy_lifecycle.performance_monitor import try_record_platform_execution
 
 _DETAIL_FIELD_SPLIT_RE = re.compile(r"\s+(?=[^\s=:：]+[=:：])")
+# A guard refusal is only "outside the regular session" when the calendar
+# actually established a closed session. Unresolved calendar/clock causes get
+# their own wording so the alert does not assert a session state we never saw.
+_SESSION_GUARD_REFUSAL_MESSAGE_KEYS = {
+    "FUSE_SESSION_BLOCKED": "session_guard_refused",
+    "calendar_unresolved": "session_guard_calendar_unresolved",
+    "SESSION_CLOCK_INVALID": "session_guard_clock_invalid",
+}
 DRY_RUN_BYPASS_EXECUTION_MARKER_ENV = "DRY_RUN_BYPASS_EXECUTION_MARKER"
 EXECUTION_KERNEL_T1_ENFORCE_ENV = "SCHWAB_EXECUTION_KERNEL_T1_ENFORCE"
 
@@ -877,7 +885,46 @@ def run_strategy_core(
     if unified_enabled() and not config.dry_run_only:
         publish_direct = True
 
-    def publish_existing_cycle():
+    def publish_existing_cycle(reason=None):
+        if reason == "broker_order_id_missing":
+            # The legacy trade body must not be reused verbatim for this alert:
+            # name the missing identity, keep the accepted order visible, and
+            # leave the session-refusal reason to its own event.
+            missing_identity_line = config.translator("broker_order_id_missing")
+            identity_logs = tuple(
+                log
+                for log in trade_logs
+                if not any(
+                    reason in str(log) for reason in _SESSION_GUARD_REFUSAL_MESSAGE_KEYS
+                )
+            )
+            rendered = notification_renderers.render_trade_notification(
+                translator=config.translator,
+                strategy_display_name=config.strategy_display_name,
+                dry_run_only=config.dry_run_only,
+                extra_notification_lines=(
+                    *config.extra_notification_lines,
+                    missing_identity_line,
+                ),
+                execution=execution,
+                trade_logs=identity_logs,
+                account_label=plan.get("account_hash", ""),
+            )
+            return notification_publisher.publish(
+                RenderedNotification(
+                    detailed_text=rendered.detailed_text,
+                    compact_text=f"{missing_identity_line}\n{rendered.compact_text}",
+                )
+            )
+        if reason in _SESSION_GUARD_REFUSAL_MESSAGE_KEYS:
+            # A missing calendar or an invalid clock cannot prove the session is
+            # closed; name the real cause instead of sending a close-session body.
+            message = config.translator(
+                _SESSION_GUARD_REFUSAL_MESSAGE_KEYS[reason], reason=reason
+            )
+            return notification_publisher.publish(
+                RenderedNotification(detailed_text=message, compact_text=message)
+            )
         if _has_submitted_orders(execution_result) and publish_direct:
             try:
                 return notification_publisher.publish(

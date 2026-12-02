@@ -1026,18 +1026,28 @@ class _IntentSession:
             self.reasons.append(self.fatal_reason)
             return None
 
-    def record_outcome(self, ticket, *, accepted=None, broker_order_id=None):
+    def record_outcome(self, ticket, *, accepted=None, broker_order_id=None,
+                       submitted=True, reason=None):
         try:
             store = self.context.command_store
             if accepted is None:
                 self.reasons.append("original_attempt_pending_reconciliation")
                 states = (ExecutionCommandState.RECONCILIATION_REQUIRED,)
-            else:
+            elif submitted:
                 states = (ExecutionCommandState.SUBMITTED,
                           ExecutionCommandState.ACCEPTED if accepted else ExecutionCommandState.REJECTED)
+            else:
+                # A local refusal (for example the session guard) happens before
+                # the broker call, so it is a terminal non-submission: no
+                # SUBMITTED broker event may be fabricated for it.
+                states = (ExecutionCommandState.REJECTED,)
+            details = {"broker_order_id": broker_order_id} if broker_order_id is not None else {}
+            if not submitted and accepted is False:
+                details["local_refusal"] = True
+                if reason is not None:
+                    details["reason"] = str(reason)
             for state in states:
-                event = store.append_event(ticket.command, next_state=state,
-                    details={"broker_order_id": broker_order_id} if broker_order_id is not None else {})
+                event = store.append_event(ticket.command, next_state=state, details=details)
                 if event is None:
                     raise _EvidenceRequired("attempt_outcome_conflict")
             return True
@@ -1045,6 +1055,12 @@ class _IntentSession:
             self.fatal_reason = "continuity_attempt_outcome_evidence_required"
             self.reasons.append(self.fatal_reason)
             return False
+
+    def record_local_refusal(self, ticket, *, reason=None):
+        """Record a pre-broker refusal without a fabricated SUBMITTED event."""
+        return self.record_outcome(
+            ticket, accepted=False, submitted=False, reason=reason,
+        )
 
     def present(self, execution, *, current_submitted=()):
         value = dict(execution)

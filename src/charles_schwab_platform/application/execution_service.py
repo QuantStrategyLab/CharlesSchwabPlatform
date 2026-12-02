@@ -43,6 +43,7 @@ from quant_platform_kit.common.small_account_compatibility import (
 )
 from quant_platform_kit.common.models import OrderIntent
 from quant_platform_kit.common.quantity import format_quantity
+from quant_platform_kit.execution import SessionGuardRejected
 
 
 @dataclass(frozen=True)
@@ -723,10 +724,12 @@ def execute_rebalance_cycle(
     submission_outcome_unknown = False
     sell_resource_evidence_required = False
     submit_time_buy_blocked = False
+    session_guard_rejected_reason: str | None = None
 
     def execute_fire_forget(symbol, action_type, quantity, price=None):
         nonlocal submission_halted, submission_outcome_unknown, sell_resource_evidence_required, notification_order_issue
         nonlocal account_new_risk_buy_blocked, account_new_risk_reason_codes, cycle_fuse_telemetry, submit_time_buy_blocked
+        nonlocal session_guard_rejected_reason
         if submission_halted:
             # N13: redundant T2/T3 consult; local halt always wins (no behavior change).
             should_block_halted_resubmit(
@@ -856,10 +859,38 @@ def execute_rebalance_cycle(
                     return False
             if execution_port is not None:
                 submission_attempted = True
-                report = execution_port.submit_order(order_intent)
+                try:
+                    report = execution_port.submit_order(order_intent)
+                except SessionGuardRejected as exc:
+                    # No broker call happened. Halt the rest of the cycle and
+                    # report a refusal rather than an unknown submission.
+                    submission_attempted = False
+                    session_guard_rejected_reason = exc.reason
+                    submission_halted = True
+                    if continuity_ticket is not None:
+                        intent_continuity.record_local_refusal(
+                            continuity_ticket, reason=exc.reason
+                        )
+                    trade_logs.append(
+                        f"Order submission refused outside the regular session: {exc.reason}"
+                    )
+                    return False
             elif submit_equity_order is not None:
                 submission_attempted = True
-                report = submit_equity_order(client, plan["account_hash"], order_intent)
+                try:
+                    report = submit_equity_order(client, plan["account_hash"], order_intent)
+                except SessionGuardRejected as exc:
+                    submission_attempted = False
+                    session_guard_rejected_reason = exc.reason
+                    submission_halted = True
+                    if continuity_ticket is not None:
+                        intent_continuity.record_local_refusal(
+                            continuity_ticket, reason=exc.reason
+                        )
+                    trade_logs.append(
+                        f"Order submission refused outside the regular session: {exc.reason}"
+                    )
+                    return False
             else:
                 raise ValueError("Schwab execution requires execution_port or submit_equity_order")
             # The pinned adapter labels HTTP errors rejected, including responses
@@ -1405,6 +1436,20 @@ def execute_rebalance_cycle(
         attention_reasons.append(buys_blocked_reason)
     if (submit_time_buy_blocked or buys_blocked_reason == "account_new_risk_gate") and not submitted_orders:
         result_execution.update(execution_status="blocked", broker_submission_done=False, orders_pending_count=0)
+    if session_guard_rejected_reason:
+        # Preserve the refusal as the cycle's report reason. The refused order
+        # never reached the broker, so this is not an unknown submission.
+        attention_reasons.append(session_guard_rejected_reason)
+        result_execution["session_guard_rejected"] = session_guard_rejected_reason
+        # The refusal is this cycle's terminal reason even when an earlier order
+        # in the same cycle was acknowledged and remains pending.
+        result_execution["no_op_reason"] = session_guard_rejected_reason
+        if not submitted_orders:
+            result_execution.update(
+                execution_status="blocked",
+                broker_submission_done=False,
+                orders_pending_count=0,
+            )
     if attention_reasons:
         result_execution["notification_attention_reason_codes"] = tuple(dict.fromkeys(attention_reasons))
     if submitted_orders:
