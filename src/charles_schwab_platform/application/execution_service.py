@@ -846,8 +846,7 @@ def execute_rebalance_cycle(
                 if continuity_ticket is None:
                     return False
                 resolved = intent_continuity._resolved_originals() if action_type == "SELL" else {}
-                unresolved = [(command, events) for command, events in intent_continuity.originals
-                              if command.command_id not in resolved]
+                unresolved = intent_continuity._unresolved_originals(resolved)
                 if action_type == "SELL" and not intent_continuity._independent_reduction(
                     order_intent, continuity_ticket.command, originals=unresolved,
                 ):
