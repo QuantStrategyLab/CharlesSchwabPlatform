@@ -922,6 +922,27 @@ def run_strategy_core(
             message = config.translator(
                 _SESSION_GUARD_REFUSAL_MESSAGE_KEYS[reason], reason=reason
             )
+            if _has_submitted_orders(execution_result):
+                # Mixed cycle: keep the orders that did reach the broker (symbol,
+                # quantity, broker ID) next to the reason the rest stopped.
+                rendered = notification_renderers.render_trade_notification(
+                    translator=config.translator,
+                    strategy_display_name=config.strategy_display_name,
+                    dry_run_only=config.dry_run_only,
+                    extra_notification_lines=(*config.extra_notification_lines, message),
+                    execution=execution,
+                    trade_logs=tuple(
+                        log for log in trade_logs
+                        if not any(key in str(log) for key in _SESSION_GUARD_REFUSAL_MESSAGE_KEYS)
+                    ),
+                    account_label=plan.get("account_hash", ""),
+                )
+                return notification_publisher.publish(
+                    RenderedNotification(
+                        detailed_text=rendered.detailed_text,
+                        compact_text=f"{message}\n{rendered.compact_text}",
+                    )
+                )
             return notification_publisher.publish(
                 RenderedNotification(detailed_text=message, compact_text=message)
             )

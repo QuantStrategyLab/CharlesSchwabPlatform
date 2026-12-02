@@ -504,8 +504,10 @@ def publish_cycle(result, *, config, legacy, coverage_failure=None):
             raise CandidatePersistenceError("notification_candidate_write_unconfirmed")
         return None
     primary_legacy_reason = "broker_order_id_missing" if missing_identity else (session_guard_rejected or None)
-    primary_route = lambda: route(event, legacy=lambda: _legacy_with_reason(legacy, primary_legacy_reason), projection=projection, state=status, recovered=healthy,
-        candidate_details={k: fact[k] for k in ("approved_gate_reasons", "reason_text_zh", "reason_text_en") if k in fact})
+    def primary_route():
+        return route(event, legacy=lambda: _legacy_with_reason(legacy, primary_legacy_reason), projection=projection, state=status, recovered=healthy,
+            candidate_details={k: fact[k] for k in ("approved_gate_reasons", "reason_text_zh", "reason_text_en") if k in fact})
+
     if refusal_event is None:
         return primary_route()
     # Two alerts for one cycle: the unknown-identity alert stays authoritative

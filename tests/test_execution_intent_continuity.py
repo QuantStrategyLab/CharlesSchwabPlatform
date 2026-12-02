@@ -679,6 +679,13 @@ def test_session_guard_refusal_records_terminal_non_submission(tmp_path):
     assert [event.state.value for event in events] == ["claimed", "rejected"]
     assert events[-1].details["local_refusal"] is True
     assert events[-1].details["reason"] == "FUSE_SESSION_BLOCKED"
+    # A pre-broker refusal owes no reconciliation evidence, so it must not
+    # fence later sessions; the claim and its history stay immutable.
+    assert restored._unresolved_originals({}) == []
+    presented = restored.present({"execution_status": "no_action"})
+    assert presented.get("no_op_reason") != "continuity_evidence_required"
+    assert presented["execution_status"] == "no_action"
+    assert presented["continuity_prior_orders"][0]["state"] == "rejected"
 
 
 @pytest.mark.parametrize("qualification", ["complete", "absent", "same_symbol", "missing_sellable", "incomplete_obligations", "missing_release", "wrong_snapshot"])
