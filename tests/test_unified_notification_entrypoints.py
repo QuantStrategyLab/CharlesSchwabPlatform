@@ -109,6 +109,24 @@ def test_heartbeat_failed_producer_sends_coverage_error_and_reports_unknown(monk
     assert "coverage=unknown" in capsys.readouterr().out
 
 
+def test_heartbeat_healthy_dry_run_skips_live_digest_candidate_projection(monkeypatch):
+    store = configure(monkeypatch)
+    payload = {**healthy_business_receipt(monkeypatch), "dry_run": True}
+    sent = mock_heartbeat(monkeypatch, payload)
+    monkeypatch.setattr(heartbeat, "publish_receipt", unified.publish_receipt)
+    monkeypatch.setenv("RUNTIME_HEARTBEAT_NOTIFY_ON_SUCCESS", "true")
+    called = []
+    monkeypatch.setattr(
+        unified,
+        "emit_completed_candidates",
+        lambda env, **kwargs: called.append(kwargs) or {"uploaded": False},
+    )
+    assert heartbeat.main(NOW) == 0
+    assert not sent
+    assert not called
+    assert not store.facts
+
+
 def test_blocked_receipt_real_entrypoint_remains_failure_but_pages_once_across_runs(monkeypatch):
     configure(monkeypatch)
     payload = report()
