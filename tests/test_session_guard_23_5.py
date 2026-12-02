@@ -1524,3 +1524,59 @@ def test_production_legacy_publisher_sends_distinct_missing_id_and_refusal_messa
     # Lifecycle telemetry stayed inside the redirected tmp root.
     assert lifecycle_writes
     assert all(path.is_relative_to(_isolated_lifecycle_history) for path in lifecycle_writes)
+
+
+@pytest.mark.parametrize("reason", ["FUSE_SESSION_BLOCKED", "calendar_unresolved"])
+def test_production_legacy_publisher_names_first_order_refusal_reason(
+    monkeypatch, _isolated_lifecycle_history, _no_external_alert_sends, reason
+):
+    """A zero-submission refusal must say why, not render a plain heartbeat."""
+
+    monkeypatch.setenv("SCHWAB_UNIFIED_NOTIFICATION_ENABLED", "false")
+    monkeypatch.delenv("EXECUTION_REPORT_GCS_URI", raising=False)
+    monkeypatch.setenv("DIGEST_OPAQUE_ACCOUNT_UID", "synthetic-account")
+    monkeypatch.setenv("DIGEST_TARGET_ID", "synthetic-target")
+    monkeypatch.setenv("GITHUB_RUN_ID", "synthetic-run")
+    _capture_lifecycle_local_writes(monkeypatch)
+
+    plan, portfolio, execution, allocation = _buy_plan()
+    sent: list[str] = []
+    runtime = SchwabRebalanceRuntime(
+        fetch_reference_history=lambda: None,
+        portfolio_port=CallablePortfolioPort(lambda: portfolio),
+        market_data_port=CallableMarketDataPort(
+            quote_loader=lambda symbol: QuoteSnapshot(
+                symbol=symbol,
+                as_of=_at("2026-11-30T10:00:00"),
+                last_price=100.0,
+                ask_price=100.0,
+            )
+        ),
+        resolve_rebalance_plan=lambda **_kwargs: plan,
+        notifications=CallableNotificationPort(
+            lambda message: sent.append(message) or True
+        ),
+        execution_port_factory=lambda _account_hash: _RejectingExecutionPort(reason),
+        order_status_fetcher_factory=lambda _account_hash: None,
+    )
+    config = SchwabRebalanceConfig(
+        translator=build_translator("en"),
+        strategy_display_name="Synthetic",
+        limit_buy_premium=1.0,
+        sell_settle_delay_sec=0.0,
+        strategy_profile="synthetic",
+        dry_run_only=False,
+        cash_only_execution=True,
+        notify_no_trade_cycles=True,
+    )
+
+    from charles_schwab_platform.application.rebalance_service import (
+        run_strategy_core as run_cycle,
+    )
+
+    result = run_cycle(runtime=runtime, config=config)
+
+    assert result.execution["session_guard_rejected"] == reason
+    assert len(sent) == 1
+    assert reason in sent[0]
+    assert _no_external_alert_sends == []
