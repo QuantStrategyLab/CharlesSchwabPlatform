@@ -1022,6 +1022,13 @@ def publish_receipt(legacy, *, kind, reason, recovered=False, observed_at=None, 
         try:
             event = _receipt_event(source_report, kind, reason)
             store = GCSNotificationStore()
+            # Precheck /dry-run reports are intentionally excluded from live digest
+            # candidates by emit_completed_candidates; do not require them as live runs.
+            if isinstance(source_report, dict) and source_report.get("dry_run") is True:
+                if recovered:
+                    _incident(replace(event, occurred_at=observed_at or event.occurred_at), stream="receipt",
+                        state="healthy", severity=0, recovered=True, sender=lambda: False, store=store)
+                return None
             if store.persist(event.to_candidate()) is not True:
                 raise CandidatePersistenceError("notification_receipt_fact_unconfirmed")
             # Publish after staging the observation, so the very same export
