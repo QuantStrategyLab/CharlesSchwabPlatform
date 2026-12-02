@@ -26,7 +26,7 @@ class SharedActionIntegrationTests(unittest.TestCase):
 
     def test_every_job_pins_the_same_immutable_revision(self):
         uses = re.findall(
-            r"uses: Pigbibi/PrGovernance/pr-governance@([0-9a-f]{40})",
+            r"uses: CodeGovernanceLab/PrGovernance/pr-governance@([0-9a-f]{40})",
             self.workflow,
         )
         self.assertEqual(len(uses), 2)
