@@ -13,10 +13,10 @@ import pandas as pd
 
 from quant_platform_kit.common.models import PricePoint, PriceSeries, QuoteSnapshot
 from quant_platform_kit.common.port_adapters import (
-    CallableExecutionPort,
     CallableMarketDataPort,
     CallablePortfolioPort,
 )
+from quant_platform_kit.execution import SessionGuardedExecutionPort
 
 from charles_schwab_platform.application import signal_provenance
 from charles_schwab_platform.application.portfolio_nlv_align import align_cash_only_sleeve_to_broker_liquidation
@@ -78,6 +78,25 @@ def _is_transient_schwab_account_error(exc: Exception) -> bool:
     if getattr(response, "status_code", None) in {429, 500, 502, 503, 504}:
         return True
     return _SCHWAB_TRANSIENT_STATUS_PATTERN.search(str(exc)) is not None
+
+
+class _RuntimeBrokerExecutionPort:
+    """Submit through the guarded adapter; keep cancels on the broker path.
+
+    ``CallableExecutionPort`` only implements ``submit_order``.  The guarded
+    wrapper forwards every non-submit operation to its delegate, so the
+    production delegate must expose the broker's cancel path as well.
+    """
+
+    def __init__(self, submitter, canceller) -> None:
+        self._submitter = submitter
+        self._canceller = canceller
+
+    def submit_order(self, order_intent):
+        return self._submitter(order_intent)
+
+    def cancel_order(self, order_id):
+        return self._canceller(order_id)
 
 
 @dataclass(frozen=True)
@@ -280,9 +299,38 @@ class SchwabRuntimeBrokerAdapters:
         return CallablePortfolioPort(lambda: self.fetch_managed_snapshot(client))
 
     def build_execution_port(self, client, account_hash: str):
-        return CallableExecutionPort(
-            lambda order_intent: self.submit_equity_order_fn(client, account_hash, order_intent)
+        # The guard re-reads the clock inside every submit_order. Admission
+        # timing (or SCHWAB_FORCE_RUN) therefore cannot authorize a post-close
+        # submission; the same NASDAQ regular-session calendar as the HTTP
+        # admission check is used.
+        guard: SessionGuardedExecutionPort
+
+        def submit_guarded(order_intent):
+            # Order construction (limit-price validation, Schwab order build)
+            # happens inside submit_equity_order after the port-level check.
+            # Re-run the session guard as the last step before place_order so
+            # time spent building the order cannot reach the broker after the
+            # close.
+            return self.submit_equity_order_fn(
+                client,
+                account_hash,
+                order_intent,
+                pre_place_check=guard.require_open_now,
+            )
+
+        def cancel_order(order_id):
+            # Cancels are explicitly allowed after the close.  Keep the real
+            # schwab-py client call on the same production delegate instead of
+            # silently dropping the operation in the wrapper.
+            return client.cancel_order(order_id, account_hash)
+
+        guard = SessionGuardedExecutionPort(
+            _RuntimeBrokerExecutionPort(submit_guarded, cancel_order),
+            calendar_name="NASDAQ",
+            timezone_name="America/New_York",
+            now=self.clock,
         )
+        return guard
 
     def build_order_status_fetcher(self, client, account_hash: str):
         if self.fetch_order_status_fn is None:

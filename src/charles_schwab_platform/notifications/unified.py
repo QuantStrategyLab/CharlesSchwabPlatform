@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import inspect
 import json
 import os
 from contextlib import contextmanager
@@ -229,6 +230,60 @@ def _log_failure(reason):
     print(f"unified_notification_failed reason={reason} coverage=unknown", flush=True)
 
 
+_ACCEPTED_ORDER_STATUSES = frozenset({
+    "accepted", "submitted", "broker_acknowledged", "pending", "partially_filled",
+})
+
+
+def _accepted_order_identity_missing(orders) -> bool:
+    """Whether an accepted order lacks the ID needed to confirm its identity."""
+    for order in orders:
+        if not isinstance(order, dict):
+            return True
+        status = str(order.get("status") or "").lower()
+        if status not in _ACCEPTED_ORDER_STATUSES:
+            continue
+        broker_id = order.get("broker_order_id") or order.get("order_id")
+        if not isinstance(broker_id, str) or not broker_id.strip():
+            return True
+    return False
+
+
+def _legacy_with_reason(legacy, reason):
+    """Call the legacy sender with a reason when it can accept one.
+
+    The legacy callback predates per-event routing and is normally zero-arg.
+    A reason-aware callback lets the legacy path render a distinct message for
+    each event (missing broker identity vs. a local session refusal) instead of
+    sending the same cycle body twice.
+    """
+    if reason is None:
+        return legacy()
+    try:
+        parameters = inspect.signature(legacy).parameters
+    except (TypeError, ValueError):
+        return legacy()
+    if "reason" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    ):
+        return legacy(reason=reason)
+    return legacy()
+
+
+def _record_notification_publish_failure(execution, *, event_kind, reason, error):
+    """Record an alert that raised or was not delivered (error=None)."""
+    if not isinstance(execution, dict):
+        return
+    failure = {
+        "event_kind": str(event_kind or ""),
+        "reason": str(reason or ""),
+        "error_type": type(error).__name__ if error is not None else "not_delivered",
+    }
+    execution.setdefault("notification_publish_failures", []).append(failure)
+    _log_failure(f"notification_publish_failed event={failure['event_kind']} error={failure['error_type']}")
+
+
 def _incident(event, *, stream, state, severity, recovered, sender, store):
     if not all((event.platform_id, event.target_id, event.opaque_account_uid, event.strategy_profile, event.incident_reason)):
         raise ValueError("notification_identity_unknown")
@@ -363,7 +418,11 @@ def publish_cycle(result, *, config, legacy, coverage_failure=None):
     if getattr(config, "notification_attention_reason_codes", ()):
         healthy = False
     status = str(execution.get("execution_status") or ("no_action" if cycle_facts.get("routine") is True else "unknown"))
-    reason = str(execution.get("no_op_reason") or status)
+    # A local session-guard refusal is the cycle's terminal reason even when an
+    # earlier order in the same cycle was acknowledged. Reporting it keeps the
+    # accepted order visible while naming why the rest of the cycle stopped.
+    session_guard_rejected = str(execution.get("session_guard_rejected") or "").strip()
+    reason = str(session_guard_rejected or execution.get("no_op_reason") or status)
     preview_status = str(execution.get("execution_status") or "").lower()
     dry_run_healthy = config.dry_run_only and not getattr(config, "notification_attention_reason_codes", ()) and not execution.get("notification_order_issue") and preview_status in {"", "no_action", "no_op", "completed", "dry_run", "dry_run_completed"} and metadata_healthy and defer_routine_cycle_to_digest(
         {**execution, "execution_status": "no_action"}, submitted_order_count=0, mode="daily_digest", include_orders=True)
@@ -371,6 +430,7 @@ def publish_cycle(result, *, config, legacy, coverage_failure=None):
         # A preview is not an archived live run and must not demand live digest
         # coverage or emit a normal notification.
         return None
+    missing_identity = _accepted_order_identity_missing(orders)
     if orders and healthy and not config.dry_run_only:
         kind = "order_submitted"
     elif dry_run_healthy or approved:
@@ -378,7 +438,13 @@ def publish_cycle(result, *, config, legacy, coverage_failure=None):
     elif status == "blocked" or status.endswith("_blocked"):
         kind = "blocked_run"
     elif orders and not healthy:
-        kind = "order_status_unknown"
+        # A local refusal names why the cycle stopped, but it must not hide an
+        # accepted order whose identity is still unknown: keep the existing
+        # order_status_unknown outcome for that order and report the refusal
+        # as its own event below.
+        kind = "blocked_run" if session_guard_rejected and not missing_identity else "order_status_unknown"
+        if session_guard_rejected and missing_identity:
+            reason = status or "order_status_unknown"
     elif status in {"unknown", "pending", "pending_reconciliation", "reconciliation_required"} and not healthy:
         kind = "order_status_unknown"
     elif healthy and orders:
@@ -399,6 +465,16 @@ def publish_cycle(result, *, config, legacy, coverage_failure=None):
         fact.update(approved_gate_reasons=approved,
             reason_text_zh=render_gate_reasons(approved, "zh"), reason_text_en=render_gate_reasons(approved, "en"))
     execution.setdefault("notification_events", []).append(fact)
+    refusal_event = None
+    if session_guard_rejected and missing_identity and kind == "order_status_unknown":
+        refusal_event = event_for(
+            "blocked_run",
+            profile=config.strategy_profile,
+            reason=session_guard_rejected,
+            order_count=None if config.dry_run_only else len(orders),
+            fill_count=cycle_facts["fill_count"],
+        )
+        execution["notification_events"].append(refusal_event.to_candidate())
     try:
         projection = _cycle_projection(result, fact, config)
     except Exception:
@@ -427,8 +503,38 @@ def publish_cycle(result, *, config, legacy, coverage_failure=None):
                 return False
             raise CandidatePersistenceError("notification_candidate_write_unconfirmed")
         return None
-    return route(event, legacy=legacy, projection=projection, state=status, recovered=healthy,
-        candidate_details={k: fact[k] for k in ("approved_gate_reasons", "reason_text_zh", "reason_text_en") if k in fact})
+    primary_legacy_reason = "broker_order_id_missing" if missing_identity else (session_guard_rejected or None)
+    def primary_route():
+        return route(event, legacy=lambda: _legacy_with_reason(legacy, primary_legacy_reason), projection=projection, state=status, recovered=healthy,
+            candidate_details={k: fact[k] for k in ("approved_gate_reasons", "reason_text_zh", "reason_text_en") if k in fact})
+
+    if refusal_event is None:
+        return primary_route()
+    # Two alerts for one cycle: the unknown-identity alert stays authoritative
+    # for the accepted order, and the refusal alert names why the rest of the
+    # cycle stopped. The refusal is attempted even if the first alert raises;
+    # errors still propagate afterwards. Undelivered alerts are recorded.
+    try:
+        primary_result = primary_route()
+    except Exception as error:
+        _record_notification_publish_failure(execution, event_kind=event.event_kind, reason=reason, error=error)
+        _route_refusal(refusal_event, legacy, session_guard_rejected, execution)
+        raise
+    if primary_result is False:
+        _record_notification_publish_failure(execution, event_kind=event.event_kind, reason=reason, error=None)
+    _route_refusal(refusal_event, legacy, session_guard_rejected, execution)
+    return primary_result
+
+
+def _route_refusal(refusal_event, legacy, reason, execution):
+    try:
+        delivered = route(refusal_event, legacy=lambda: _legacy_with_reason(legacy, reason), projection=None, state="blocked")
+    except Exception as error:
+        _record_notification_publish_failure(execution, event_kind=refusal_event.event_kind, reason=reason, error=error)
+        raise
+    if delivered is False:
+        _record_notification_publish_failure(execution, event_kind=refusal_event.event_kind, reason=reason, error=None)
+    return delivered
 
 
 def publish_incident(legacy, *, reason, profile=None, kind="real_error"):

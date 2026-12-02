@@ -691,6 +691,22 @@ def _validated_original_resolution(command, ref, body, *, scope, enrollment_sha2
             "source_uri": source_uri, "proof_sha256": proof_sha256, "observed_at": observed.isoformat()}
 
 
+def _locally_refused(events):
+    """True for a terminal pre-broker refusal: never SUBMITTED, last REJECTED.
+
+    The session guard refuses before any broker call, so no order exists to
+    reconcile; the immutable claim and its history are kept as they are.
+    """
+    if not events:
+        return False
+    if any(event.state == ExecutionCommandState.SUBMITTED for event in events):
+        return False
+    last = events[-1]
+    return (last.state == ExecutionCommandState.REJECTED
+            and last.details.get("local_refusal") is True
+            and not last.details.get("broker_order_id"))
+
+
 class _IntentSession:
     """One invocation, one bounded registration CAS; durable claims never clear."""
     def __init__(self, context, *, snapshot, profile_id):
@@ -812,6 +828,11 @@ class _IntentSession:
                 raise _EvidenceRequired("resolution_binding_invalid")
             _resolution_time(anchor["observed_at"])
         return value
+
+    def _unresolved_originals(self, resolved):
+        """Originals still owed evidence; a local pre-broker refusal is not."""
+        return [(cmd, history) for cmd, history in self.originals
+                if cmd.command_id not in resolved and not _locally_refused(history)]
 
     def _resolved_originals(self):
         """Read-only proof view; old claims/events are never cleared or retried."""
@@ -963,7 +984,7 @@ class _IntentSession:
                 effective_date=execution["effective_date"], execution_timing_contract=execution["execution_timing_contract"],
                 decision_digest=_canonical_digest(source), intent=intent, created_at=self.now.isoformat())
             resolved = self._resolved_originals()
-            unresolved = [(cmd, history) for cmd, history in self.originals if cmd.command_id not in resolved]
+            unresolved = self._unresolved_originals(resolved)
             # Explicit resolution-input selection fails before creating a new
             # orphan for missing/conflicting/late closure evidence. Default-None
             # retains the existing #548 registration/independent-reduction path.
@@ -1005,7 +1026,7 @@ class _IntentSession:
             if events:
                 self.reasons.append("original_attempt_pending_reconciliation")
                 return None
-            unresolved = [(cmd, history) for cmd, history in self.originals if cmd.command_id not in resolved]
+            unresolved = self._unresolved_originals(resolved)
             other_originals = [cmd for cmd, _ in unresolved if cmd.command_id != candidate.command_id]
             if other_originals and not self._independent_reduction(order, candidate, originals=unresolved):
                 self.reasons.append("original_obligations_evidence_required")
@@ -1026,18 +1047,28 @@ class _IntentSession:
             self.reasons.append(self.fatal_reason)
             return None
 
-    def record_outcome(self, ticket, *, accepted=None, broker_order_id=None):
+    def record_outcome(self, ticket, *, accepted=None, broker_order_id=None,
+                       submitted=True, reason=None):
         try:
             store = self.context.command_store
             if accepted is None:
                 self.reasons.append("original_attempt_pending_reconciliation")
                 states = (ExecutionCommandState.RECONCILIATION_REQUIRED,)
-            else:
+            elif submitted:
                 states = (ExecutionCommandState.SUBMITTED,
                           ExecutionCommandState.ACCEPTED if accepted else ExecutionCommandState.REJECTED)
+            else:
+                # A local refusal (for example the session guard) happens before
+                # the broker call, so it is a terminal non-submission: no
+                # SUBMITTED broker event may be fabricated for it.
+                states = (ExecutionCommandState.REJECTED,)
+            details = {"broker_order_id": broker_order_id} if broker_order_id is not None else {}
+            if not submitted and accepted is False:
+                details["local_refusal"] = True
+                if reason is not None:
+                    details["reason"] = str(reason)
             for state in states:
-                event = store.append_event(ticket.command, next_state=state,
-                    details={"broker_order_id": broker_order_id} if broker_order_id is not None else {})
+                event = store.append_event(ticket.command, next_state=state, details=details)
                 if event is None:
                     raise _EvidenceRequired("attempt_outcome_conflict")
             return True
@@ -1046,10 +1077,16 @@ class _IntentSession:
             self.reasons.append(self.fatal_reason)
             return False
 
+    def record_local_refusal(self, ticket, *, reason=None):
+        """Record a pre-broker refusal without a fabricated SUBMITTED event."""
+        return self.record_outcome(
+            ticket, accepted=False, submitted=False, reason=reason,
+        )
+
     def present(self, execution, *, current_submitted=()):
         value = dict(execution)
         resolved = self._resolved_originals() if not self.fatal_reason else {}
-        unresolved = [(cmd, history) for cmd, history in self.originals if cmd.command_id not in resolved]
+        unresolved = self._unresolved_originals(resolved)
         if resolved or self.resolution_diagnostics:
             value["continuity_resolved_originals"] = resolved
             value["continuity_resolution_findings"] = dict(self.resolution_diagnostics)

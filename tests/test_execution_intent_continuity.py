@@ -656,6 +656,38 @@ def test_competing_native_attempt_writers_have_one_durable_claim(tmp_path):
     assert len(c.store.events(command)) == 1
 
 
+def test_session_guard_refusal_records_terminal_non_submission(tmp_path):
+    from test_rebalance_service import continuity_case, run_strategy_core
+    from charles_schwab_platform.application.execution_intent_continuity import _IntentSession
+    from quant_platform_kit.execution import SessionGuardRejected
+
+    def refuse(_intent):
+        raise SessionGuardRejected("FUSE_SESSION_BLOCKED")
+
+    case = continuity_case(tmp_path, kind="BUY_LIMIT", fault=refuse)
+    result = run_strategy_core(runtime=case.runtime, config=case.config)
+
+    assert result.submitted_orders == ()
+    assert result.execution["session_guard_rejected"] == "FUSE_SESSION_BLOCKED"
+
+    restored = _IntentSession(
+        case.context, snapshot=case.snapshot, profile_id=case.scope.profile_id
+    )
+    command, events = restored.originals[0]
+    assert command is not None
+    # The broker was never called: no fabricated SUBMITTED event.
+    assert [event.state.value for event in events] == ["claimed", "rejected"]
+    assert events[-1].details["local_refusal"] is True
+    assert events[-1].details["reason"] == "FUSE_SESSION_BLOCKED"
+    # A pre-broker refusal owes no reconciliation evidence, so it must not
+    # fence later sessions; the claim and its history stay immutable.
+    assert restored._unresolved_originals({}) == []
+    presented = restored.present({"execution_status": "no_action"})
+    assert presented.get("no_op_reason") != "continuity_evidence_required"
+    assert presented["execution_status"] == "no_action"
+    assert presented["continuity_prior_orders"][0]["state"] == "rejected"
+
+
 @pytest.mark.parametrize("qualification", ["complete", "absent", "same_symbol", "missing_sellable", "incomplete_obligations", "missing_release", "wrong_snapshot"])
 def test_native_independent_reduction_requires_complete_original_resource_facts(tmp_path, qualification):
     from test_rebalance_service import continuity_case, run_strategy_core
@@ -691,6 +723,50 @@ def test_native_independent_reduction_requires_complete_original_resource_facts(
         intent_continuity=replace(later.context, resource_facts=facts)))
     assert len(later.calls) == int(qualification == "complete")
     assert result.execution["broker_submission_done"] is False # original still pending, including positive independent control
+
+
+def test_locally_refused_sell_does_not_fence_later_same_symbol_sell(tmp_path):
+    from test_rebalance_service import continuity_case, run_strategy_core
+    from charles_schwab_platform.application.execution_intent_continuity import _IntentSession, _canonical_json, _digest
+    from quant_platform_kit.common.port_adapters import CallablePortfolioPort
+    from quant_platform_kit.execution import SessionGuardRejected
+
+    symbol = "SOXL"
+
+    def refuse(_intent):
+        raise SessionGuardRejected("FUSE_SESSION_BLOCKED")
+
+    def sell_cycle(day, fault=None):
+        case = continuity_case(tmp_path, day, fault=fault)
+        case.plan["portfolio"]["market_values"] = {symbol: 400}
+        case.plan["portfolio"]["quantities"] = {symbol: 4}
+        case.plan["allocation"].update(strategy_symbols=(symbol,), risk_symbols=(symbol,), targets={symbol: 0})
+        case.snapshot = replace(case.snapshot, positions=(Position(symbol, 4, 400),))
+        case.runtime = replace(case.runtime, portfolio_port=CallablePortfolioPort(lambda: case.snapshot))
+        session = _IntentSession(case.context, snapshot=case.snapshot, profile_id=case.scope.profile_id)
+        obligations = [{"command_id": cmd.command_id, "descriptor_sha256": _digest(_canonical_json(cmd.to_dict())),
+                        "order": cmd.intent["order"], "routing_account_hash": cmd.intent["routing_account_hash"]}
+                       for cmd, _ in session._unresolved_originals({})]
+        order = OrderIntent(symbol, "sell", 4)
+        facts = {"scope": __import__("dataclasses").asdict(case.scope), "session": day,
+                 "complete_original_obligations": obligations, "resource_reconciliation": "verified_complete",
+                 "snapshot_sha256": session.snapshot_sha256,
+                 "source_sha256": "1"*64, "proposal_order_sha256": _digest(_canonical_json(__import__("dataclasses").asdict(order))),
+                 "strategy_release": case.context.runtime_target.strategy_release.to_dict(),
+                 "long_quantities": {symbol: 4}, "short_quantities": {symbol: 0},
+                 "sellable_quantities": {symbol: 4}, "allowed_symbols": (symbol,)}
+        result = run_strategy_core(runtime=case.runtime, config=replace(case.config,
+            intent_continuity=replace(case.context, resource_facts=facts)))
+        return case, result
+
+    first, first_result = sell_cycle("2026-09-30", fault=refuse)
+    assert first_result.execution["session_guard_rejected"] == "FUSE_SESSION_BLOCKED"
+    assert len(first.calls) == 1
+    later, later_result = sell_cycle("2026-10-01")
+    assert later_result.execution.get("continuity_reason_codes") == ()
+    # The refused original never reached the broker, so it does not block
+    # a later same-symbol reduction backed by complete resource evidence.
+    assert len(later.calls) == 1
 
 
 # Reuse explicit test-only external ports under ordinary pytest as well.

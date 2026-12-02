@@ -40,6 +40,7 @@ def summarize_execution_cycle_result(
 
     execution_status = str(execution.get("execution_status") or "").strip()
     no_op_reason = str(execution.get("no_op_reason") or "").strip()
+    session_guard_rejected = str(execution.get("session_guard_rejected") or "").strip()
     pending_reconciliation = execution_status == "pending_reconciliation"
     summary: dict[str, object] = {
         "result": execution_status or ("dry_run" if dry_run and submitted_orders else "ok"),
@@ -61,6 +62,8 @@ def summarize_execution_cycle_result(
         "submitted_order_side_counts": _counter_by_key(submitted_orders, "side"),
         "submitted_order_type_counts": _counter_by_key(submitted_orders, "order_type"),
     }
+    if session_guard_rejected:
+        summary["session_guard_rejected"] = session_guard_rejected
     reason = clean_block_reason(execution.get("notification_block_reason"))
     if reason:
         summary["notification_block_reason"] = reason
@@ -72,6 +75,9 @@ def summarize_execution_cycle_result(
     notification_delivery_summary = _as_mapping(execution.get("notification_delivery_summary"))
     if notification_delivery_summary:
         summary["notification_delivery_summary"] = notification_delivery_summary
+    notification_publish_failures = execution.get("notification_publish_failures")
+    if notification_publish_failures:
+        summary["notification_publish_failures"] = list(notification_publish_failures)
     from charles_schwab_platform.notifications.unified import enabled as unified_enabled
     from charles_schwab_platform.notifications.accepted_orders import cycle_notification_evidence
     raw_orders = tuple(getattr(result, "submitted_orders", ()) or ())
