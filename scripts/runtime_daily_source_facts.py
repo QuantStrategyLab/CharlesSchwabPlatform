@@ -232,9 +232,12 @@ def read_source_facts(
                 pass
 
 
+PAUSED_SCHEDULE_REASONS = frozenset({"scheduler_paused", "scheduler_disabled"})
+
+
 def is_paused_schedule(facts: SourceFacts) -> bool:
     """Return True when the trading scheduler is intentionally paused or disabled."""
-    return facts.reason in {"scheduler_paused", "scheduler_disabled"}
+    return facts.reason in PAUSED_SCHEDULE_REASONS
 
 
 def effective_schedule(

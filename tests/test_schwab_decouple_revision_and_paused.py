@@ -87,6 +87,7 @@ def test_allow_prior_revision_accepts_same_service_and_rejects_foreign_service()
         "other-service-00001-aaa",
         "schwab-example-service-INVALID!",
         "schwab-example-service-canary-00001-aaa",
+        "schwab-example-service-00003-ccc",
     ):
         rejected = publisher.project_schwab_account_facts_history(
             _sample_report(bad_rev),
@@ -115,6 +116,7 @@ def test_env_allow_prior_revision_flag_defaults_false():
 
 
 def test_is_paused_schedule_distinguishes_paused_from_errors():
+    assert source_facts.PAUSED_SCHEDULE_REASONS <= source_facts.SAFE_REASONS
     assert source_facts.is_paused_schedule(source_facts.SourceFacts("scheduler_paused", "rev-1")) is True
     assert source_facts.is_paused_schedule(source_facts.SourceFacts("scheduler_disabled", "rev-1")) is True
     assert source_facts.is_paused_schedule(source_facts.SourceFacts("verified", "rev-1")) is False
