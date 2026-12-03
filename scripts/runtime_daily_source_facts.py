@@ -232,6 +232,11 @@ def read_source_facts(
                 pass
 
 
+def is_paused_schedule(facts: SourceFacts) -> bool:
+    """Return True when the trading scheduler is intentionally paused or disabled."""
+    return facts.reason in {"scheduler_paused", "scheduler_disabled"}
+
+
 def effective_schedule(
     policy: Mapping[str, Any],
     *,
