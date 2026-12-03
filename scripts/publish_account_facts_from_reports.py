@@ -249,11 +249,15 @@ def project_schwab_account_facts_history(
                 if expected_runtime_revision and expected_runtime_revision.startswith(expected_service_name)
                 else None
             )
+            actual_gen = int(actual_match.group(1)) if actual_match is not None else 0
+            expected_gen = int(expected_match.group(1)) if expected_match is not None else 0
             if (
                 _REVISION.fullmatch(actual_revision) is None
                 or actual_match is None
                 or expected_match is None
-                or int(actual_match.group(1)) > int(expected_match.group(1))
+                or actual_gen < 1
+                or actual_gen > expected_gen
+                or (actual_gen == expected_gen and actual_revision != expected_runtime_revision)
             ):
                 raise _ProjectionError("runtime_revision_mismatch")
         elif not expected_runtime_revision or actual_revision != expected_runtime_revision:

@@ -88,6 +88,8 @@ def test_allow_prior_revision_accepts_same_service_and_rejects_foreign_service()
         "schwab-example-service-INVALID!",
         "schwab-example-service-canary-00001-aaa",
         "schwab-example-service-00003-ccc",
+        "schwab-example-service-00002-zzz",
+        "schwab-example-service-00000-aaa",
     ):
         rejected = publisher.project_schwab_account_facts_history(
             _sample_report(bad_rev),
