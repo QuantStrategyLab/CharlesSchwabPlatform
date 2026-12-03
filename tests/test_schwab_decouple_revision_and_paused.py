@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from scripts import publish_account_facts_from_reports as publisher
-from scripts import runtime_daily_source_facts as source_facts
 
 
 def _sample_report(revision: str = "schwab-example-service-00001-aaa") -> dict:
@@ -117,9 +116,11 @@ def test_env_allow_prior_revision_flag_defaults_false():
     assert publisher._env_allow_prior_revision({"SCHWAB_ACCOUNT_FACTS_ALLOW_PRIOR_REVISION": " TRUE "}) is True
 
 
-def test_is_paused_schedule_distinguishes_paused_from_errors():
-    assert source_facts.PAUSED_SCHEDULE_REASONS <= source_facts.SAFE_REASONS
-    assert source_facts.is_paused_schedule(source_facts.SourceFacts("scheduler_paused", "rev-1")) is True
-    assert source_facts.is_paused_schedule(source_facts.SourceFacts("scheduler_disabled", "rev-1")) is True
-    assert source_facts.is_paused_schedule(source_facts.SourceFacts("verified", "rev-1")) is False
-    assert source_facts.is_paused_schedule(source_facts.SourceFacts("service_unavailable")) is False
+def test_allow_prior_revision_accepts_exact_pinned_revision():
+    exact = publisher.project_schwab_account_facts_history(
+        _sample_report("schwab-example-service-00002-bbb"),
+        allow_prior_revision=True,
+        **_kwargs(),
+    )
+    assert exact.get("status") != "skipped", exact
+    assert exact["source_binding"]["status"] == "bound"

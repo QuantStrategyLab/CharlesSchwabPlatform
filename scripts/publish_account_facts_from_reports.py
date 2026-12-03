@@ -90,7 +90,7 @@ _REPORT_PARTS = re.compile(r"^(\d{4}-\d{2})/(\d{8}T\d{6}Z)\.json$")
 _DECIMAL_TEXT = re.compile(r"^-?(?:0|[1-9]\d*)(?:\.\d+)?$")
 _ACCOUNT_TYPE_TOKEN = re.compile(r"[A-Za-z_]{1,32}\Z", re.ASCII)
 _REVISION = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
-_REVISION_SUFFIX = re.compile(r"^-(\d{5})-[a-z0-9]{3}$")
+_REVISION_SUFFIX = re.compile(r"^-(\d{5})-[a-z0-9]{3}$", re.ASCII)
 
 
 def _env_allow_prior_revision(env: Mapping[str, str] | None = None) -> bool:
