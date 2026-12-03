@@ -281,6 +281,67 @@ def test_completed_report_and_job_use_the_same_blocked_projection(client, monkey
     assert (candidate.generation, candidate.body) == before
 
 
+@pytest.mark.parametrize("prior_counts,expect_conflict", [({}, False), ({"watch": 1}, True)])
+def test_no_action_projection_retains_empty_routine_observation_counts_only(
+    client, monkeypatch, prior_counts, expect_conflict
+):
+    from charles_schwab_platform.notifications import unified
+
+    class FrozenTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(unified, "datetime", FrozenTime)
+    target = json.loads(ENV["RUNTIME_TARGET_JSON"])
+    report = {
+        "schema_version": "runtime_report.v1",
+        "platform": "charles_schwab",
+        "strategy_profile": target["strategy_profile"],
+        "service_name": target["service_name"],
+        "runtime_target": target,
+        "dry_run": False,
+        "status": "ok",
+        "run_id": "20261031T200000Z",
+        "started_at": "2026-10-31T20:00:00+00:00",
+        "finished_at": "2026-10-31T20:01:00+00:00",
+        "errors": [],
+        "summary": {
+            "result": "ok",
+            "orders_submitted_count": 0,
+            "notification_digest": {
+                "schema_version": "qsl.notification_cycle.v1",
+                "dry_run": False,
+                "routine": True,
+                "order_count": 0,
+                "fill_count": 0,
+            },
+        },
+    }
+    source = client.blob(
+        f"{ENV['EXECUTION_REPORT_GCS_URI']}/charles_schwab/synthetic/2026-10/ok.json"
+    )
+    source.upload_from_string(json.dumps(report), retry=None)
+    assert unified.persist_completed_report(report, env=ENV) is True
+
+    candidate = client.blob(
+        f"{ENV['DIGEST_CANDIDATES_GCS_URI']}/{PLATFORM}/2026-10-31/synthetic-slot.json"
+    )
+    prior = json.loads(candidate.body)
+    prior["runs"][0]["routine_observation_counts"] = prior_counts
+    candidate.upload_from_string(json.dumps(prior), retry=None)
+
+    if expect_conflict:
+        with pytest.raises(ValueError, match="notification_candidate_source_conflict"):
+            publisher.publish(ENV, now=lambda: NOW, client=client)
+        return
+
+    assert publisher.publish(ENV, now=lambda: NOW, client=client)["readback_verified"] is True
+    merged_row = json.loads(candidate.body)["runs"][0]
+    assert merged_row["execution_status"] == "no_action"
+    assert merged_row["routine_observation_counts"] == {}
+
+
 @pytest.mark.parametrize("key,value", [
     ("platform_id", "another-platform"), ("service_name", ""),
     ("account_scope", None), ("dry_run_only", "false"),
