@@ -11,6 +11,7 @@ from scripts import runtime_daily_source_facts as source_facts
 def _sample_report(revision: str = "schwab-example-service-00001-aaa") -> dict:
     return {
         "schema_version": "runtime_report.v1",
+        "run_id": "20261013T115958Z",
         "platform": publisher.PLATFORM,
         "project_id": publisher.PROJECT_ID,
         "service_name": "schwab-example-service",
@@ -33,7 +34,13 @@ def _sample_report(revision: str = "schwab-example-service-00001-aaa") -> dict:
                 "account_hash": "EXAMPLEHASH0001",
                 "observed_at": "2026-10-13T11:58:00Z",
                 "net_assets": "100.00",
-                "cash": [{"currency": "USD", "amount": "100.00"}],
+                "net_assets_source": "liquidationValue",
+                "net_assets_currency": "USD",
+                "net_assets_currency_source": "owner_confirmed",
+                "cash_balance": "100.00",
+                "cash_balance_source": "cashBalance",
+                "cash_currency": "USD",
+                "cash_currency_source": "owner_confirmed",
             }
         },
     }
