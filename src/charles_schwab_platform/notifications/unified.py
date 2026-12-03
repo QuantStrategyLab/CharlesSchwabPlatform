@@ -831,20 +831,16 @@ def persist_projected_candidate(payload, *, env=None, store=None, archived_risk_
             if enriched_facts is not None:
                 comparison = {**comparison, "account_daily_facts": enriched_facts}
                 current["account_daily_facts"] = enriched_facts
-        # An existing writer may explicitly record an empty routine_observation_counts
-        # map ({}) while the archive projection omits the optional field.
-        if (
-            prior
-            and prior.get("routine_observation_counts") == {}
-            and "routine_observation_counts" not in current
-        ):
-            current["routine_observation_counts"] = {}
-        elif (
-            prior
-            and current.get("routine_observation_counts") == {}
-            and "routine_observation_counts" not in prior
-        ):
-            comparison = {**comparison, "routine_observation_counts": {}}
+        # Reconcile an empty routine_observation_counts map ({}) with an omitted
+        # or explicit-null field (already stripped by _canonical_candidate_row)
+        # in either direction while keeping non-empty mismatches fail-closed.
+        if prior:
+            if (prior.get("routine_observation_counts") == {}
+                    and "routine_observation_counts" not in current):
+                current["routine_observation_counts"] = {}
+            elif (current.get("routine_observation_counts") == {}
+                    and "routine_observation_counts" not in prior):
+                comparison = {**comparison, "routine_observation_counts": {}}
         if (current.get("execution_status") == "blocked"
                 and row.get("source_run_id") in archived_risk_blocks
                 and prior.get("execution_status") in ("execution_unknown", "blocked")):

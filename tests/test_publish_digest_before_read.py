@@ -213,6 +213,22 @@ def test_existing_business_report_uses_native_archive_reader_and_verified_public
     assert all(row["business_day"] == "2026-10-31" for row in rows)
 
 
+class _FrozenTime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None)
+
+
+def _base_runtime_report(target, *, run_id, summary):
+    return {
+        "schema_version": "runtime_report.v1", "platform": "charles_schwab",
+        "strategy_profile": target["strategy_profile"], "service_name": target["service_name"],
+        "runtime_target": target, "run_id": run_id, "dry_run": False,
+        "status": "ok", "started_at": "2026-10-31T20:00:00+00:00",
+        "summary": summary,
+    }
+
+
 @pytest.mark.parametrize("existing_status,finished,changed_count", [
     ("blocked", False, False),
     ("execution_unknown", False, False),
@@ -222,20 +238,9 @@ def test_existing_business_report_uses_native_archive_reader_and_verified_public
 def test_completed_report_and_job_use_the_same_blocked_projection(client, monkeypatch, existing_status, finished, changed_count):
     from charles_schwab_platform.notifications import unified
 
-    class FrozenTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None)
-
-    monkeypatch.setattr(unified, "datetime", FrozenTime)
+    monkeypatch.setattr(unified, "datetime", _FrozenTime)
     target = json.loads(ENV["RUNTIME_TARGET_JSON"])
-    report = {
-        "schema_version": "runtime_report.v1", "platform": "charles_schwab",
-        "strategy_profile": target["strategy_profile"], "service_name": target["service_name"],
-        "runtime_target": target, "run_id": "synthetic-blocked", "dry_run": False,
-        "status": "ok", "started_at": "2026-10-31T20:00:00+00:00",
-        "summary": {"execution_status": "blocked"},
-    }
+    report = _base_runtime_report(target, run_id="synthetic-blocked", summary={"execution_status": "blocked"})
     if finished:
         from quant_platform_kit.common.execution_receipts import build_execution_receipt
 
@@ -281,43 +286,34 @@ def test_completed_report_and_job_use_the_same_blocked_projection(client, monkey
     assert (candidate.generation, candidate.body) == before
 
 
-@pytest.mark.parametrize("prior_counts,expect_conflict", [({}, False), ({"watch": 1}, True)])
-def test_no_action_projection_retains_empty_routine_observation_counts_only(
-    client, monkeypatch, prior_counts, expect_conflict
+_OMIT = object()
+
+
+@pytest.mark.parametrize("prior_counts,report_counts,expect_conflict", [
+    ({}, _OMIT, False),
+    ({}, None, False),
+    (_OMIT, {}, False),
+    ({"watch": 1}, _OMIT, True),
+    (_OMIT, {"watch": 1}, True),
+])
+def test_no_action_projection_reconciles_empty_routine_observation_counts_only(
+    client, monkeypatch, prior_counts, report_counts, expect_conflict
 ):
     from charles_schwab_platform.notifications import unified
+    from charles_schwab_platform.notifications.digest_snapshot.digest_candidates import cycle_evidence
 
-    class FrozenTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None)
-
-    monkeypatch.setattr(unified, "datetime", FrozenTime)
+    monkeypatch.setattr(unified, "datetime", _FrozenTime)
     target = json.loads(ENV["RUNTIME_TARGET_JSON"])
-    report = {
-        "schema_version": "runtime_report.v1",
-        "platform": "charles_schwab",
-        "strategy_profile": target["strategy_profile"],
-        "service_name": target["service_name"],
-        "runtime_target": target,
-        "dry_run": False,
-        "status": "ok",
-        "run_id": "20261031T200000Z",
-        "started_at": "2026-10-31T20:00:00+00:00",
-        "finished_at": "2026-10-31T20:01:00+00:00",
-        "errors": [],
-        "summary": {
-            "result": "ok",
-            "orders_submitted_count": 0,
-            "notification_digest": {
-                "schema_version": "qsl.notification_cycle.v1",
-                "dry_run": False,
-                "routine": True,
-                "order_count": 0,
-                "fill_count": 0,
-            },
-        },
+    summary = {
+        "result": "ok",
+        "orders_submitted_count": 0,
+        "notification_digest": cycle_evidence(
+            {"execution_status": "no_action", "broker_submission_done": False}, []
+        ),
     }
+    if report_counts is not _OMIT:
+        summary["routine_observation_counts"] = report_counts
+    report = _base_runtime_report(target, run_id="20261031T200000Z", summary=summary)
     source = client.blob(
         f"{ENV['EXECUTION_REPORT_GCS_URI']}/charles_schwab/synthetic/2026-10/ok.json"
     )
@@ -328,7 +324,10 @@ def test_no_action_projection_retains_empty_routine_observation_counts_only(
         f"{ENV['DIGEST_CANDIDATES_GCS_URI']}/{PLATFORM}/2026-10-31/synthetic-slot.json"
     )
     prior = json.loads(candidate.body)
-    prior["runs"][0]["routine_observation_counts"] = prior_counts
+    if prior_counts is _OMIT:
+        prior["runs"][0].pop("routine_observation_counts", None)
+    else:
+        prior["runs"][0]["routine_observation_counts"] = prior_counts
     candidate.upload_from_string(json.dumps(prior), retry=None)
 
     if expect_conflict:
