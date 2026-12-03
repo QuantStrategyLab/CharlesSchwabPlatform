@@ -90,6 +90,12 @@ _REPORT_PARTS = re.compile(r"^(\d{4}-\d{2})/(\d{8}T\d{6}Z)\.json$")
 _DECIMAL_TEXT = re.compile(r"^-?(?:0|[1-9]\d*)(?:\.\d+)?$")
 _ACCOUNT_TYPE_TOKEN = re.compile(r"[A-Za-z_]{1,32}\Z", re.ASCII)
 _REVISION = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
+_REVISION_SUFFIX = re.compile(r"^-(\d{5})-[a-z0-9]{3}$", re.ASCII)
+
+
+def _env_allow_prior_revision(env: Mapping[str, str] | None = None) -> bool:
+    source = os.environ if env is None else env
+    return source.get("SCHWAB_ACCOUNT_FACTS_ALLOW_PRIOR_REVISION", "").strip().lower() == "true"
 
 
 def prepare_sync_payload(
@@ -197,6 +203,7 @@ def project_schwab_account_facts_history(
     expected_target_id: str,
     expected_cash_currency: str | None = None,
     external_flow_enabled: bool = False,
+    allow_prior_revision: bool = False,
     now: datetime,
 ) -> dict[str, Any]:
     """Return the strict Schwab history body or an amount-free skip reason."""
@@ -228,10 +235,32 @@ def project_schwab_account_facts_history(
         if scope_kind not in {"absent", "blank", "live"}:
             raise _ProjectionError(f"runtime_target_scope_mismatch:{scope_kind}")
         diagnostics = report.get("diagnostics")
-        if not isinstance(diagnostics, Mapping) or (
-            not expected_runtime_revision
-            or diagnostics.get("runtime_revision") != expected_runtime_revision
-        ):
+        actual_revision = diagnostics.get("runtime_revision") if isinstance(diagnostics, Mapping) else None
+        if not isinstance(diagnostics, Mapping) or not isinstance(actual_revision, str):
+            raise _ProjectionError("runtime_revision_mismatch")
+        if allow_prior_revision:
+            actual_match = (
+                _REVISION_SUFFIX.fullmatch(actual_revision[len(expected_service_name):])
+                if actual_revision.startswith(expected_service_name)
+                else None
+            )
+            expected_match = (
+                _REVISION_SUFFIX.fullmatch(expected_runtime_revision[len(expected_service_name):])
+                if expected_runtime_revision and expected_runtime_revision.startswith(expected_service_name)
+                else None
+            )
+            actual_gen = int(actual_match.group(1)) if actual_match is not None else 0
+            expected_gen = int(expected_match.group(1)) if expected_match is not None else 0
+            if (
+                _REVISION.fullmatch(actual_revision) is None
+                or actual_match is None
+                or expected_match is None
+                or actual_gen < 1
+                or actual_gen > expected_gen
+                or (actual_gen == expected_gen and actual_revision != expected_runtime_revision)
+            ):
+                raise _ProjectionError("runtime_revision_mismatch")
+        elif not expected_runtime_revision or actual_revision != expected_runtime_revision:
             raise _ProjectionError("runtime_revision_mismatch")
         if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
             raise _ProjectionError("invalid_observation_time")
@@ -903,6 +932,7 @@ def main(argv: list[str] | None = None) -> int:
         expected_target_id=target_id,
         expected_cash_currency=cash_currency,
         external_flow_enabled=include_external_flow,
+        allow_prior_revision=_env_allow_prior_revision(),
         now=now,
     )
     if projected.get("status") == "skipped":
