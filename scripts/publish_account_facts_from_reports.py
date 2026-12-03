@@ -90,6 +90,12 @@ _REPORT_PARTS = re.compile(r"^(\d{4}-\d{2})/(\d{8}T\d{6}Z)\.json$")
 _DECIMAL_TEXT = re.compile(r"^-?(?:0|[1-9]\d*)(?:\.\d+)?$")
 _ACCOUNT_TYPE_TOKEN = re.compile(r"[A-Za-z_]{1,32}\Z", re.ASCII)
 _REVISION = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
+_REVISION_SUFFIX = re.compile(r"^-\d{5}-[a-z0-9]{3}$")
+
+
+def _env_allow_prior_revision(env: Mapping[str, str] | None = None) -> bool:
+    source = os.environ if env is None else env
+    return source.get("SCHWAB_ACCOUNT_FACTS_ALLOW_PRIOR_REVISION", "").strip().lower() == "true"
 
 
 def prepare_sync_payload(
@@ -233,7 +239,12 @@ def project_schwab_account_facts_history(
         if not isinstance(diagnostics, Mapping) or not isinstance(actual_revision, str):
             raise _ProjectionError("runtime_revision_mismatch")
         if allow_prior_revision:
-            if _REVISION.fullmatch(actual_revision) is None or not actual_revision.startswith(f"{expected_service_name}-"):
+            if (
+                not expected_runtime_revision
+                or _REVISION.fullmatch(actual_revision) is None
+                or not actual_revision.startswith(expected_service_name)
+                or _REVISION_SUFFIX.fullmatch(actual_revision[len(expected_service_name):]) is None
+            ):
                 raise _ProjectionError("runtime_revision_mismatch")
         elif not expected_runtime_revision or actual_revision != expected_runtime_revision:
             raise _ProjectionError("runtime_revision_mismatch")
@@ -907,7 +918,7 @@ def main(argv: list[str] | None = None) -> int:
         expected_target_id=target_id,
         expected_cash_currency=cash_currency,
         external_flow_enabled=include_external_flow,
-        allow_prior_revision=os.environ.get("SCHWAB_ACCOUNT_FACTS_ALLOW_PRIOR_REVISION", "").strip().lower() == "true",
+        allow_prior_revision=_env_allow_prior_revision(),
         now=now,
     )
     if projected.get("status") == "skipped":

@@ -41,8 +41,14 @@ def _sample_report(revision: str = "schwab-example-service-00001-aaa") -> dict:
 
 def _kwargs() -> dict:
     return {
-        "source_report_uri": "gs://example-bucket/reports/schwab/2026-10/20261013T115958Z.json",
-        "report_prefix": "gs://example-bucket/reports/schwab",
+        "source_report_uri": (
+            "gs://example-bucket/execution-reports/charles_schwab/"
+            "soxl_soxx_trend_income/2026-10/20261013T115958Z.json"
+        ),
+        "report_prefix": (
+            "gs://example-bucket/execution-reports/charles_schwab/"
+            "soxl_soxx_trend_income/"
+        ),
         "expected_service_name": "schwab-example-service",
         "expected_runtime_revision": "schwab-example-service-00002-bbb",
         "expected_target_id": "schwab-example-live",
@@ -66,15 +72,39 @@ def test_allow_prior_revision_accepts_same_service_and_rejects_foreign_service()
         allow_prior_revision=True,
         **_kwargs(),
     )
-    assert accepted.get("status") != "skipped" or accepted.get("reason") != "runtime_revision_mismatch"
+    assert accepted.get("status") != "skipped", accepted
+    assert accepted["source_binding"]["status"] == "bound"
+    assert accepted["target_id"] == "schwab-example-live"
 
-    foreign = publisher.project_schwab_account_facts_history(
-        _sample_report("other-service-00001-aaa"),
+    for bad_rev in (
+        "other-service-00001-aaa",
+        "schwab-example-service-INVALID!",
+        "schwab-example-service-canary-00001-aaa",
+    ):
+        rejected = publisher.project_schwab_account_facts_history(
+            _sample_report(bad_rev),
+            allow_prior_revision=True,
+            **_kwargs(),
+        )
+        assert rejected["status"] == "skipped"
+        assert rejected["reason"] == "runtime_revision_mismatch"
+
+    no_expected = _kwargs()
+    no_expected["expected_runtime_revision"] = ""
+    empty_pin = publisher.project_schwab_account_facts_history(
+        _sample_report("schwab-example-service-00001-aaa"),
         allow_prior_revision=True,
-        **_kwargs(),
+        **no_expected,
     )
-    assert foreign["status"] == "skipped"
-    assert foreign["reason"] == "runtime_revision_mismatch"
+    assert empty_pin["status"] == "skipped"
+    assert empty_pin["reason"] == "runtime_revision_mismatch"
+
+
+def test_env_allow_prior_revision_flag_defaults_false():
+    assert publisher._env_allow_prior_revision({}) is False
+    assert publisher._env_allow_prior_revision({"SCHWAB_ACCOUNT_FACTS_ALLOW_PRIOR_REVISION": "false"}) is False
+    assert publisher._env_allow_prior_revision({"SCHWAB_ACCOUNT_FACTS_ALLOW_PRIOR_REVISION": "1"}) is False
+    assert publisher._env_allow_prior_revision({"SCHWAB_ACCOUNT_FACTS_ALLOW_PRIOR_REVISION": " TRUE "}) is True
 
 
 def test_is_paused_schedule_distinguishes_paused_from_errors():
