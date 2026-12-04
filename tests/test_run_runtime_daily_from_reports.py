@@ -2337,3 +2337,30 @@ def test_opt_in_rejects_missing_or_non_string_runtime_revision(missing_kind):
     assert result["projected_run_count"] == 0
     assert result["revision_policy_dropped"] == 1
     readers["publisher"].assert_not_called()
+
+
+def test_opt_in_publishes_prior_revision_report_end_to_end():
+    env = environment()
+    env["EXPECTED_RUNTIME_REVISION"] = NEWER_REVISION
+    env["SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION"] = "true"
+    env["QSL_CONSOLE_BASE_URL"] = "https://console.example.invalid"
+    entry = envelope()
+    entry["payload"]["diagnostics"]["runtime_revision"] = PRIOR_REVISION
+    publisher = Mock(return_value={"status": "stored_acknowledged"})
+
+    result, readers = run(
+        environ=env,
+        publish=True,
+        observation=facts.SourceFacts(
+            "verified", NEWER_REVISION, "0 16 * * 1-5", "America/New_York"
+        ),
+        archive_reader=Mock(return_value=caller.ReadBatch([entry])),
+        publisher=publisher,
+    )
+
+    assert result["status"] == "stored_acknowledged"
+    assert result["projected_run_count"] == 1
+    publisher.assert_called_once()
+    prepared_arg = publisher.call_args.args[0]
+    assert prepared_arg.reason == "prepared"
+    assert len(prepared_arg.projection["records"][0]["runs"]) == 1

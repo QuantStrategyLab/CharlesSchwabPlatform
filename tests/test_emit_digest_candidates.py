@@ -732,6 +732,39 @@ def test_opt_in_rejects_missing_or_non_string_runtime_revision(tmp_path, monkeyp
     assert result["equity_present"] is False
 
 
+def test_opt_in_collects_notification_reports_for_prior_revision(tmp_path, monkeypatch):
+    out = tmp_path / "candidates.json"
+    environ = _base_environ(out)
+    environ.update(
+        {
+            "EXPECTED_RUNTIME_REVISION": NEWER_REVISION,
+            "SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION": "true",
+        }
+    )
+    _patch_identity_only(monkeypatch)
+    seen_notifications = []
+    real_project = emit.project_digest_candidates
+
+    def spy_project(*args, **kwargs):
+        seen_notifications.extend(kwargs.get("notification_reports") or [])
+        return real_project(*args, **kwargs)
+
+    monkeypatch.setattr(emit, "project_digest_candidates", spy_project)
+    prior_report = _daily_report(REVISION)
+
+    result = emit.emit_digest_candidates(
+        environ,
+        observed_at=dt.datetime(2026, 10, 8, 21, tzinfo=UTC),
+        fact_reader=_fact_reader(NEWER_REVISION),
+        archive_reader=Mock(return_value=_report_batch(prior_report)),
+    )
+
+    assert result["status"] == "candidates_written"
+    assert result["projected_run_count"] == 1
+    assert len(seen_notifications) == 1
+    assert seen_notifications[0]["diagnostics"]["runtime_revision"] == REVISION
+
+
 def test_account_facts_prior_revision_requires_the_runtime_switch(tmp_path):
     out = tmp_path / "candidates.json"
     environ = _base_environ(out)
