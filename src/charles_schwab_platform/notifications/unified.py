@@ -831,13 +831,19 @@ def persist_projected_candidate(payload, *, env=None, store=None, archived_risk_
             if enriched_facts is not None:
                 comparison = {**comparison, "account_daily_facts": enriched_facts}
                 current["account_daily_facts"] = enriched_facts
+        # Reconcile an empty routine_observation_counts map ({}) with an omitted
+        # or explicit-null field (already stripped by _canonical_candidate_row)
+        # in either direction while keeping non-empty mismatches fail-closed.
+        if prior:
+            if (prior.get("routine_observation_counts") == {}
+                    and "routine_observation_counts" not in current):
+                current["routine_observation_counts"] = {}
+            elif (current.get("routine_observation_counts") == {}
+                    and "routine_observation_counts" not in prior):
+                comparison = {**comparison, "routine_observation_counts": {}}
         if (current.get("execution_status") == "blocked"
                 and row.get("source_run_id") in archived_risk_blocks
                 and prior.get("execution_status") in ("execution_unknown", "blocked")):
-            # The existing writer may also have observed no routine signals.
-            # Retain that observation when the archive omits the optional map.
-            if prior.get("routine_observation_counts") == {}:
-                current.setdefault("routine_observation_counts", {})
             comparison = {**comparison, "execution_status": "blocked"}
         if prior and comparison != current:
             raise CandidateConflictError(prior, row, current)
