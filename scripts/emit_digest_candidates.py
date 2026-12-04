@@ -44,7 +44,14 @@ from scripts.publish_account_facts_from_reports import (
     REGION,
     project_schwab_account_facts_history,
 )
-from scripts.runtime_daily_source_facts import effective_schedule, read_source_facts
+from scripts.runtime_daily_source_facts import (
+    account_facts_allow_prior_revision,
+    admit_revision_batch,
+    allow_prior_revision,
+    effective_schedule,
+    expected_revision_conflict,
+    read_source_facts,
+)
 
 
 def _safe_identity(environ: Mapping[str, str], account_hash: str) -> tuple[str, str]:
@@ -108,8 +115,10 @@ def _project_account_facts_from_archive(
     expected_runtime_revision: str,
     service_name: str,
     target_id: str,
+    account_hash: str,
     cash_currency: str | None,
     observed_at: dt.datetime,
+    allow_prior_revision: bool = False,
 ) -> tuple[dict[str, Any] | None, str, dict[str, int]]:
     """Read-only facts projection from archive entries. Never POSTs.
 
@@ -126,6 +135,17 @@ def _project_account_facts_from_archive(
         if not isinstance(payload, Mapping) or not isinstance(uri, str) or not uri:
             skip_counts["entry_shape_invalid"] = skip_counts.get("entry_shape_invalid", 0) + 1
             continue
+        # Account facts may come from a prior revision, so ownership must be
+        # proven by the independently selected hash before any NAV is admitted.
+        # Scope validation remains owned by project_schwab_account_facts_history,
+        # which permits legacy reports omitting runtime_target.account_scope.
+        try:
+            identity_problem = caller._account_identity_problem(payload, account_hash)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            identity_problem = "entry_identity_invalid"
+        if identity_problem is not None:
+            skip_counts[identity_problem] = skip_counts.get(identity_problem, 0) + 1
+            continue
         projected = project_schwab_account_facts_history(
             payload,
             source_report_uri=uri,
@@ -134,6 +154,7 @@ def _project_account_facts_from_archive(
             expected_runtime_revision=expected_runtime_revision,
             expected_target_id=target_id,
             expected_cash_currency=cash_currency,
+            allow_prior_revision=allow_prior_revision,
             now=observed_at,
         )
         if projected.get("status") == "skipped":
@@ -156,6 +177,7 @@ def _resolve_account_facts(
     report_prefix: str,
     expected_runtime_revision: str,
     target_id: str,
+    account_hash: str,
     observed_at: dt.datetime,
     candidates_output: Path,
 ) -> tuple[dict[str, Any] | None, str, bool]:
@@ -191,8 +213,13 @@ def _resolve_account_facts(
         expected_runtime_revision=expected_runtime_revision,
         service_name=service_raw.strip(),
         target_id=target_id,
+        account_hash=account_hash,
         cash_currency=cash_currency,
         observed_at=observed_at,
+        # Digest must not relax just because the account-facts publisher did.
+        allow_prior_revision=(
+            allow_prior_revision(environ) and account_facts_allow_prior_revision(environ)
+        ),
     )
     if facts is None:
         # Encode amount-free skip histogram into source tag for logs
@@ -256,16 +283,27 @@ def emit_digest_candidates(
         or caller._REVISION.fullmatch(facts.runtime_revision) is None
     ):
         return {"status": "skipped", "reason": "service_revision_unavailable"}
+    allow_prior = allow_prior_revision(environ)
     expected = environ.get("EXPECTED_RUNTIME_REVISION")
-    if expected and expected != facts.runtime_revision:
+    if expected_revision_conflict(
+        expected, facts.runtime_revision, allow_prior=allow_prior
+    ):
         return {"status": "skipped", "reason": "service_revision_mismatch"}
+    # Opt-in: admit valid archived reports from the same service at any prior revision.
+    projection_revision = None if allow_prior else facts.runtime_revision
 
-    batch = archive_reader(report_prefix=prefix, observed_at=now)
+    raw_batch = archive_reader(report_prefix=prefix, observed_at=now)
+    batch, revision_policy_dropped = admit_revision_batch(
+        raw_batch,
+        expected_revision=facts.runtime_revision,
+        service_name=caller.TARGET["service"],
+        allow_prior=allow_prior,
+    )
     prepared = caller.prepare_daily(
         environ=environ,
         batch=batch,
         report_prefix=prefix,
-        expected_runtime_revision=facts.runtime_revision,
+        expected_runtime_revision=projection_revision,
         observed_at=now,
         session_dates_loader=session_dates_loader,
         schedule_provider=lambda policy_arg, **kwargs: effective_schedule(
@@ -285,10 +323,11 @@ def emit_digest_candidates(
     uid, tid = _safe_identity(environ, account_hash)
     account_facts, facts_source, facts_written = _resolve_account_facts(
         environ,
-        batch=batch,
+        batch=raw_batch,
         report_prefix=prefix,
         expected_runtime_revision=facts.runtime_revision,
         target_id=tid,
+        account_hash=account_hash,
         observed_at=now,
         candidates_output=output_path,
     )
@@ -301,7 +340,7 @@ def emit_digest_candidates(
             source = entry["payload"]
             if (caller._report_provenance_passes(source,
                     object_uri=entry["object_uri"], report_prefix=prefix,
-                    expected_runtime_revision=facts.runtime_revision, observed_at=now)
+                    expected_runtime_revision=projection_revision, observed_at=now)
                     and caller._account_identity_problem(source, account_hash) is None):
                 notification_reports.append(source)
         except (KeyError, TypeError, ValueError, AttributeError):
@@ -328,7 +367,7 @@ def emit_digest_candidates(
     fill_count_null = all(
         isinstance(row, Mapping) and row.get("fill_count") is None for row in runs
     )
-    return {
+    summary_result = {
         "status": "candidates_written",
         "reason": payload.get("producer_reason") or "ok",
         "producer_status": payload.get("producer_status"),
@@ -346,6 +385,9 @@ def emit_digest_candidates(
             isinstance(row, Mapping) and row.get("holdings") for row in runs
         ),
     }
+    if revision_policy_dropped > 0:
+        summary_result["revision_policy_dropped"] = revision_policy_dropped
+    return summary_result
 
 
 def main(argv: list[str] | None = None) -> int:
