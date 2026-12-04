@@ -42,128 +42,16 @@ from scripts.project_digest_candidates import (
 )
 from scripts.publish_account_facts_from_reports import (
     REGION,
-    _REVISION_SUFFIX,
-    _env_allow_prior_revision,
     project_schwab_account_facts_history,
 )
-from scripts.runtime_daily_source_facts import effective_schedule, read_source_facts
-
-_ALLOW_PRIOR_REVISION_ENV = "SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION"
-
-
-def _allow_prior_revision(environ: Mapping[str, str]) -> bool:
-    """Opt-in tolerance for a prior same-service revision; strict by default."""
-    value = environ.get(_ALLOW_PRIOR_REVISION_ENV)
-    return isinstance(value, str) and value.strip().lower() == "true"
-
-
-def _revision_service(revision: str) -> str | None:
-    """Return the Cloud Run service prefix of a generated revision name."""
-    parts = revision.rsplit("-", 2)
-    if len(parts) != 3:
-        return None
-    service, generation, suffix = parts
-    if (
-        service
-        and len(generation) == 5
-        and generation.isascii()
-        and generation.isdigit()
-        and len(suffix) == 3
-        and suffix.isascii()
-        and suffix.isalnum()
-        and suffix == suffix.lower()
-    ):
-        return service
-    return None
-
-
-def _expected_revision_conflict(
-    expected: object, actual: object, *, allow_prior: bool
-) -> bool:
-    """Default keeps the exact pin; opt-in accepts a valid same-service revision."""
-    if not expected:
-        return False
-    if (
-        not isinstance(expected, str)
-        or caller._REVISION.fullmatch(expected) is None
-        or not isinstance(actual, str)
-        or caller._REVISION.fullmatch(actual) is None
-    ):
-        return True
-    if expected == actual:
-        return False
-    if not allow_prior:
-        return True
-    expected_service = _revision_service(expected)
-    actual_service = _revision_service(actual)
-    return (
-        expected_service is None
-        or actual_service is None
-        or expected_service != actual_service
-    )
-
-
-def _prior_revision_rejected(
-    expected_revision: str, actual_revision: object, service_name: str
-) -> bool:
-    """Mirror the account-facts prior-revision predicate for archived reports."""
-    if (
-        not isinstance(actual_revision, str)
-        or caller._REVISION.fullmatch(actual_revision) is None
-        or not actual_revision.startswith(service_name)
-    ):
-        return True
-    actual_match = _REVISION_SUFFIX.fullmatch(actual_revision[len(service_name) :])
-    expected_match = (
-        _REVISION_SUFFIX.fullmatch(expected_revision[len(service_name) :])
-        if expected_revision.startswith(service_name)
-        else None
-    )
-    if actual_match is None or expected_match is None:
-        return True
-    actual_gen = int(actual_match.group(1))
-    expected_gen = int(expected_match.group(1))
-    return (
-        actual_gen < 1
-        or actual_gen > expected_gen
-        or (actual_gen == expected_gen and actual_revision != expected_revision)
-    )
-
-
-def _admit_revision_batch(
-    batch: caller.ReadBatch,
-    *,
-    expected_revision: str,
-    service_name: str,
-    allow_prior: bool,
-) -> caller.ReadBatch:
-    """Keep only reports admitted by the configured revision mode."""
-    entries: list[object] = []
-    for entry in batch.entries:
-        if isinstance(entry, Mapping):
-            payload = entry.get("payload")
-            diagnostics = (
-                payload.get("diagnostics") if isinstance(payload, Mapping) else None
-            )
-            revision = (
-                diagnostics.get("runtime_revision")
-                if isinstance(diagnostics, Mapping)
-                else None
-            )
-            if isinstance(revision, str):
-                rejected = (
-                    _prior_revision_rejected(
-                        expected_revision, revision, service_name
-                    )
-                    if allow_prior
-                    else revision != expected_revision
-                )
-                if rejected:
-                    continue
-        entries.append(entry)
-    return caller.ReadBatch(
-        entries, read_failed=batch.read_failed, truncated=batch.truncated
-    )
+from scripts.runtime_daily_source_facts import (
+    account_facts_allow_prior_revision,
+    admit_revision_batch,
+    allow_prior_revision,
+    effective_schedule,
+    expected_revision_conflict,
+    read_source_facts,
+)
 
 
 def _safe_identity(environ: Mapping[str, str], account_hash: str) -> tuple[str, str]:
@@ -249,17 +137,12 @@ def _project_account_facts_from_archive(
             continue
         # Account facts may come from a prior revision, so ownership must be
         # proven by the independently selected hash before any NAV is admitted.
+        # Scope validation remains owned by project_schwab_account_facts_history,
+        # which permits legacy reports omitting runtime_target.account_scope.
         try:
             identity_problem = caller._account_identity_problem(payload, account_hash)
-            scope_problem = caller._scope_problem(payload)
         except (KeyError, TypeError, ValueError, AttributeError):
             identity_problem = "entry_identity_invalid"
-            scope_problem = "entry_scope_invalid"
-        if scope_problem is not None:
-            skip_counts["runtime_target_scope_mismatch"] = (
-                skip_counts.get("runtime_target_scope_mismatch", 0) + 1
-            )
-            continue
         if identity_problem is not None:
             skip_counts[identity_problem] = skip_counts.get(identity_problem, 0) + 1
             continue
@@ -335,7 +218,7 @@ def _resolve_account_facts(
         observed_at=observed_at,
         # Digest must not relax just because the account-facts publisher did.
         allow_prior_revision=(
-            _allow_prior_revision(environ) and _env_allow_prior_revision(environ)
+            allow_prior_revision(environ) and account_facts_allow_prior_revision(environ)
         ),
     )
     if facts is None:
@@ -400,17 +283,17 @@ def emit_digest_candidates(
         or caller._REVISION.fullmatch(facts.runtime_revision) is None
     ):
         return {"status": "skipped", "reason": "service_revision_unavailable"}
-    allow_prior = _allow_prior_revision(environ)
+    allow_prior = allow_prior_revision(environ)
     expected = environ.get("EXPECTED_RUNTIME_REVISION")
-    if _expected_revision_conflict(
+    if expected_revision_conflict(
         expected, facts.runtime_revision, allow_prior=allow_prior
     ):
         return {"status": "skipped", "reason": "service_revision_mismatch"}
-    # Opt-in: admit valid archived reports from the same service at any revision.
+    # Opt-in: admit valid archived reports from the same service at any prior revision.
     projection_revision = None if allow_prior else facts.runtime_revision
 
     batch = archive_reader(report_prefix=prefix, observed_at=now)
-    batch = _admit_revision_batch(
+    batch, _dropped = admit_revision_batch(
         batch,
         expected_revision=facts.runtime_revision,
         service_name=caller.TARGET["service"],

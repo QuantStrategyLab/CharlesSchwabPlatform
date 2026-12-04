@@ -18,8 +18,12 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from scripts.publish_account_facts_from_reports import PROJECT_ID, REGION, _REVISION
-from scripts.publish_runtime_daily_from_reports import TARGET, matured_schedule
+from scripts.publish_runtime_daily_from_reports import ReadBatch, TARGET, matured_schedule
 from quant_platform_kit.common.runtime_heartbeat_policy import cron_matches
+
+ALLOW_PRIOR_REVISION_ENV = "SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION"
+ACCOUNT_FACTS_ALLOW_PRIOR_REVISION_ENV = "SCHWAB_ACCOUNT_FACTS_ALLOW_PRIOR_REVISION"
+REVISION_SUFFIX_RE = re.compile(r"^-(\d{5})-[a-z0-9]{3}$", re.ASCII)
 
 MAX_METADATA_BYTES = 64 * 1024
 SERVICE_FIELDS = (
@@ -251,3 +255,147 @@ def effective_schedule(
         "timezone": facts.scheduler_timezone,
     }
     return matured_schedule(effective, **options)
+
+
+def allow_prior_revision(environ: Mapping[str, str]) -> bool:
+    """Opt-in tolerance for a prior same-service revision; strict by default."""
+    value = environ.get(ALLOW_PRIOR_REVISION_ENV)
+    return isinstance(value, str) and value.strip().lower() == "true"
+
+
+def account_facts_allow_prior_revision(environ: Mapping[str, str]) -> bool:
+    """Read the account-facts publisher's prior-revision opt-in switch."""
+    value = environ.get(ACCOUNT_FACTS_ALLOW_PRIOR_REVISION_ENV)
+    return isinstance(value, str) and value.strip().lower() == "true"
+
+
+def revision_service(revision: str) -> str | None:
+    """Return the Cloud Run service prefix of a generated revision name."""
+    parts = revision.rsplit("-", 2)
+    if len(parts) != 3:
+        return None
+    service, generation, suffix = parts
+    if (
+        service
+        and len(generation) == 5
+        and generation.isascii()
+        and generation.isdigit()
+        and len(suffix) == 3
+        and suffix.isascii()
+        and suffix.isalnum()
+        and suffix == suffix.lower()
+    ):
+        return service
+    return None
+
+
+def expected_revision_conflict(
+    expected: object, actual: object, *, allow_prior: bool
+) -> bool:
+    """Default keeps the exact pin; opt-in accepts a valid same-service revision."""
+    if not expected:
+        return False
+    if (
+        not isinstance(expected, str)
+        or _REVISION.fullmatch(expected) is None
+        or not isinstance(actual, str)
+        or _REVISION.fullmatch(actual) is None
+    ):
+        return True
+    if expected == actual:
+        return False
+    if not allow_prior:
+        return True
+    expected_service = revision_service(expected)
+    actual_service = revision_service(actual)
+    return (
+        expected_service is None
+        or actual_service is None
+        or expected_service != actual_service
+    )
+
+
+def prior_revision_rejected(
+    expected_revision: str | None, actual_revision: object, service_name: str
+) -> bool:
+    """Validate an archived report's revision against the same-service policy.
+
+    When ``expected_revision`` is confirmed, ``actual_revision`` must match the
+    same Cloud Run service with generation ``1 <= actual_gen <= expected_gen``
+    (and exact equality on equal generation). When serving traffic is
+    unconfirmed (``expected_revision is None``), no upper generation pin exists,
+    so any well-formed ``<service_name>-NNNNN-xxx`` revision with ``gen >= 1``
+    is admitted.
+    """
+    if (
+        not isinstance(actual_revision, str)
+        or _REVISION.fullmatch(actual_revision) is None
+        or not actual_revision.startswith(service_name)
+    ):
+        return True
+    actual_match = REVISION_SUFFIX_RE.fullmatch(actual_revision[len(service_name) :])
+    if actual_match is None:
+        return True
+    actual_gen = int(actual_match.group(1))
+    if actual_gen < 1:
+        return True
+    if expected_revision is None:
+        return False
+    expected_match = (
+        REVISION_SUFFIX_RE.fullmatch(expected_revision[len(service_name) :])
+        if expected_revision.startswith(service_name)
+        else None
+    )
+    if expected_match is None:
+        return True
+    expected_gen = int(expected_match.group(1))
+    return (
+        actual_gen > expected_gen
+        or (actual_gen == expected_gen and actual_revision != expected_revision)
+    )
+
+
+def admit_revision_batch(
+    batch: ReadBatch,
+    *,
+    expected_revision: str | None,
+    service_name: str,
+    allow_prior: bool,
+) -> tuple[ReadBatch, int]:
+    """Filter a batch by the active revision policy and report dropped entries.
+
+    When neither ``allow_prior`` nor a confirmed ``expected_revision`` is active,
+    returns ``(batch, 0)`` untouched. Otherwise every mapping entry with a
+    mapping payload must carry a valid string ``diagnostics.runtime_revision``
+    admitted by the policy (strict exact match when ``allow_prior=False``, or
+    same-service prior-revision policy when ``allow_prior=True``); missing or
+    non-string revisions are rejected instead of slipping past a ``None``
+    downstream pin.
+    """
+    if not allow_prior and expected_revision is None:
+        return batch, 0
+    entries: list[object] = []
+    dropped = 0
+    for entry in batch.entries:
+        if isinstance(entry, Mapping):
+            payload = entry.get("payload")
+            if isinstance(payload, Mapping):
+                diagnostics = payload.get("diagnostics")
+                revision = (
+                    diagnostics.get("runtime_revision")
+                    if isinstance(diagnostics, Mapping)
+                    else None
+                )
+                rejected = (
+                    prior_revision_rejected(expected_revision, revision, service_name)
+                    if allow_prior
+                    else (not isinstance(revision, str) or revision != expected_revision)
+                )
+                if rejected:
+                    dropped += 1
+                    continue
+        entries.append(entry)
+    return (
+        ReadBatch(entries, read_failed=batch.read_failed, truncated=batch.truncated),
+        dropped,
+    )

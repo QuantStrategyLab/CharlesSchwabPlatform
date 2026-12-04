@@ -147,8 +147,7 @@ def _valid_report_payload(*, net_assets: str = "12345.67") -> dict:
         "finished_at": "2026-10-08T20:05:00Z",
         "runtime_target": {
             "strategy_profile": STRATEGY_PROFILE,
-            # Legacy archive may omit account_scope; digest NAV requires it and
-            # rejects this shape before projecting account facts.
+            # Production archive often omits account_scope; native selector binds live.
             # Native pinned identity (post PR #487): selector is observation hash.
             "account_selector": ["SYNTHETIC-HASH-NOT-A-REAL-ACCOUNT"],
         },
@@ -212,7 +211,7 @@ def test_emit_projects_equity_from_archive_read_only(tmp_path, monkeypatch):
     _patch_identity(monkeypatch)
     uri = PREFIX + "2026-10/20261008T200100Z.json"
     batch = ReadBatch(
-        entries=[{"payload": _daily_report(), "object_uri": uri}],
+        entries=[{"payload": _valid_report_payload(), "object_uri": uri}],
         read_failed=False,
         truncated=False,
     )
@@ -337,7 +336,7 @@ def test_emit_equity_without_covering_runs_from_native_archive(tmp_path, monkeyp
     monkeypatch.setattr(emit.caller, "prepare_daily", Mock(return_value=empty))
     uri = PREFIX + "2026-10/20261008T200100Z.json"
     batch = ReadBatch(
-        entries=[{"payload": _daily_report(), "object_uri": uri}],
+        entries=[{"payload": _valid_report_payload(), "object_uri": uri}],
         read_failed=False,
         truncated=False,
     )
@@ -422,7 +421,7 @@ def test_allow_prior_revision_flag_is_explicit_opt_in(value, expected):
     environ = (
         {} if value is None else {"SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION": value}
     )
-    assert emit._allow_prior_revision(environ) is expected
+    assert emit.allow_prior_revision(environ) is expected
 
 
 def test_default_expected_revision_pin_rejects_newer_serving_revision(
@@ -667,7 +666,7 @@ def test_archive_facts_reject_another_accounts_nav(tmp_path, monkeypatch):
     assert not facts_out.exists()
 
 
-def test_archive_facts_reject_missing_runtime_target_scope(tmp_path, monkeypatch):
+def test_archive_facts_reject_non_live_runtime_target_scope(tmp_path, monkeypatch):
     out = tmp_path / "candidates.json"
     facts_out = tmp_path / "facts.json"
     environ = _base_environ(out)
@@ -681,7 +680,7 @@ def test_archive_facts_reject_missing_runtime_target_scope(tmp_path, monkeypatch
     _patch_identity_only(monkeypatch)
     monkeypatch.setattr(emit.caller, "prepare_daily", Mock(return_value=_empty_prepared()))
     report = _valid_report_payload()
-    assert "account_scope" not in report["runtime_target"]
+    report["runtime_target"]["account_scope"] = "paper"
 
     result = emit.emit_digest_candidates(
         environ,
@@ -694,6 +693,43 @@ def test_archive_facts_reject_missing_runtime_target_scope(tmp_path, monkeypatch
     assert result["equity_present"] is False
     assert result["account_facts_source"].startswith("runtime_target_scope_mismatch")
     assert not facts_out.exists()
+
+
+@pytest.mark.parametrize("missing_kind", ["absent_key", "none_value", "int_value", "no_diagnostics"])
+def test_opt_in_rejects_missing_or_non_string_runtime_revision(tmp_path, monkeypatch, missing_kind):
+    out = tmp_path / "candidates.json"
+    environ = _base_environ(out)
+    environ.update(
+        {
+            "EXPECTED_RUNTIME_REVISION": NEWER_REVISION,
+            "SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION": "true",
+            "SCHWAB_ACCOUNT_FACTS_ALLOW_PRIOR_REVISION": "true",
+            "SCHWAB_ACCOUNT_FACTS_SERVICE_NAME": SERVICE,
+            "SCHWAB_NET_ASSETS_CURRENCY": "USD",
+        }
+    )
+    _patch_identity_only(monkeypatch)
+    report = _daily_report(REVISION)
+    if missing_kind == "absent_key":
+        report["diagnostics"].pop("runtime_revision", None)
+    elif missing_kind == "none_value":
+        report["diagnostics"]["runtime_revision"] = None
+    elif missing_kind == "int_value":
+        report["diagnostics"]["runtime_revision"] = 12345
+    else:
+        report.pop("diagnostics", None)
+
+    result = emit.emit_digest_candidates(
+        environ,
+        observed_at=dt.datetime(2026, 10, 8, 21, tzinfo=UTC),
+        fact_reader=_fact_reader(NEWER_REVISION),
+        archive_reader=Mock(return_value=_report_batch(report)),
+    )
+
+    assert result["status"] == "candidates_written"
+    assert result["projected_run_count"] == 0
+    assert result["runs"] == 0
+    assert result["equity_present"] is False
 
 
 def test_account_facts_prior_revision_requires_the_runtime_switch(tmp_path):

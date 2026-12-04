@@ -2097,7 +2097,7 @@ def test_allow_prior_revision_flag_is_explicit_opt_in(value, expected):
     environ = (
         {} if value is None else {"SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION": value}
     )
-    assert runner._allow_prior_revision(environ) is expected
+    assert facts.allow_prior_revision(environ) is expected
 
 
 def test_default_expected_revision_pin_rejects_newer_same_service_revision():
@@ -2307,3 +2307,33 @@ def test_opt_in_keeps_missing_serving_facts_resilient():
             archive_reader=Mock(return_value=caller.ReadBatch([bad_entry])),
         )
         assert bad_res["projected_run_count"] == 0
+        assert bad_res["revision_policy_dropped"] == 1
+
+
+@pytest.mark.parametrize("missing_kind", ["absent_key", "none_value", "int_value", "no_diagnostics"])
+def test_opt_in_rejects_missing_or_non_string_runtime_revision(missing_kind):
+    env = environment()
+    env["EXPECTED_RUNTIME_REVISION"] = NEWER_REVISION
+    env["SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION"] = "true"
+    entry = envelope()
+    if missing_kind == "absent_key":
+        entry["payload"]["diagnostics"].pop("runtime_revision", None)
+    elif missing_kind == "none_value":
+        entry["payload"]["diagnostics"]["runtime_revision"] = None
+    elif missing_kind == "int_value":
+        entry["payload"]["diagnostics"]["runtime_revision"] = 12345
+    else:
+        entry["payload"].pop("diagnostics", None)
+
+    result, readers = run(
+        environ=env,
+        observation=facts.SourceFacts(
+            "verified", NEWER_REVISION, "0 16 * * 1-5", "America/New_York"
+        ),
+        archive_reader=Mock(return_value=caller.ReadBatch([entry])),
+    )
+
+    assert result["status"] == "prepared"
+    assert result["projected_run_count"] == 0
+    assert result["revision_policy_dropped"] == 1
+    readers["publisher"].assert_not_called()
