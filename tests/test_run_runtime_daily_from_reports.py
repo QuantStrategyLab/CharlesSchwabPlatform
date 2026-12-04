@@ -2073,3 +2073,267 @@ def test_renewal_readiness_mode_cannot_fall_through_to_a_grant(renew, check):
                             env={"PATH": os.environ["PATH"], "RENEW_ACCESS_TOKEN_ONCE": str(renew).lower(),
                                  "CHECK_RENEWAL_CREDENTIALS": str(check).lower()})
     assert result.returncode == (2 if renew and check else 0)
+
+
+_REVISION_ROOT = REVISION.rsplit("-", 2)[0]
+NEWER_REVISION = f"{_REVISION_ROOT}-00002-xyz"
+# The publish fixture's legacy suffix is not a generated Cloud Run suffix; derive
+# a prior revision that the shared prior-revision predicate can validate.
+PRIOR_REVISION = f"{_REVISION_ROOT}-00001-xyz"
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        (None, False),
+        ("", False),
+        ("false", False),
+        ("1", False),
+        (" true ", True),
+        ("TRUE", True),
+    ],
+)
+def test_allow_prior_revision_flag_is_explicit_opt_in(value, expected):
+    environ = (
+        {} if value is None else {"SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION": value}
+    )
+    assert facts.allow_prior_revision(environ) is expected
+
+
+def test_default_expected_revision_pin_rejects_newer_same_service_revision():
+    env = environment()
+    env["EXPECTED_RUNTIME_REVISION"] = NEWER_REVISION
+    result, readers = run(environ=env)
+    assert result == {"status": "skipped", "reason": "service_revision_mismatch"}
+    readers["archive_reader"].assert_not_called()
+    readers["publisher"].assert_not_called()
+
+
+def test_default_pin_rejects_a_prior_report_after_reading_the_archive():
+    env = environment()
+    env["EXPECTED_RUNTIME_REVISION"] = NEWER_REVISION
+    result, readers = run(
+        environ=env,
+        observation=facts.SourceFacts(
+            "verified", NEWER_REVISION, "0 16 * * 1-5", "America/New_York"
+        ),
+        archive_reader=Mock(return_value=caller.ReadBatch([envelope()])),
+    )
+    assert result["status"] == "prepared"
+    assert result["projected_run_count"] == 0
+    readers["archive_reader"].assert_called_once()
+    readers["publisher"].assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "expected",
+    ["other-service-00002-xyz", "INVALID REVISION", NEWER_REVISION + "-extra"],
+)
+def test_opt_in_rejects_malformed_or_foreign_expected_revision(expected):
+    env = environment()
+    env["EXPECTED_RUNTIME_REVISION"] = expected
+    env["SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION"] = "true"
+    result, readers = run(environ=env)
+    assert result == {"status": "skipped", "reason": "service_revision_mismatch"}
+    readers["archive_reader"].assert_not_called()
+    readers["publisher"].assert_not_called()
+
+
+def test_opt_in_accepts_same_service_roll_and_passes_none_to_daily(monkeypatch):
+    env = environment()
+    env["EXPECTED_RUNTIME_REVISION"] = PRIOR_REVISION
+    env["SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION"] = "true"
+    prepare = Mock(wraps=caller.prepare_daily)
+    monkeypatch.setattr(caller, "prepare_daily", prepare)
+    zero_run = Mock(wraps=runner._zero_run_diagnostics)
+    monkeypatch.setattr(runner, "_zero_run_diagnostics", zero_run)
+
+    result, _readers = run(
+        environ=env,
+        observation=facts.SourceFacts(
+            "verified", NEWER_REVISION, "0 16 * * 1-5", "America/New_York"
+        ),
+        archive_reader=Mock(return_value=caller.ReadBatch()),
+    )
+
+    assert result["status"] == "prepared"
+    assert result["projected_run_count"] == 0
+    assert prepare.call_args.kwargs["expected_runtime_revision"] is None
+    assert zero_run.call_args.kwargs["expected_runtime_revision"] is None
+
+
+def test_opt_in_diagnoses_identity_mismatch_without_a_revision_pin(monkeypatch):
+    env = environment()
+    env["EXPECTED_RUNTIME_REVISION"] = PRIOR_REVISION
+    env["SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION"] = "true"
+    diagnose = Mock(wraps=caller.diagnose_identity_mismatch)
+    monkeypatch.setattr(caller, "diagnose_identity_mismatch", diagnose)
+    entry = envelope()
+    entry["payload"]["diagnostics"]["runtime_revision"] = PRIOR_REVISION
+    entry["payload"]["summary"]["account_observation"]["account_hash"] = "OTHER-HASH"
+
+    result, _readers = run(
+        environ=env,
+        observation=facts.SourceFacts(
+            "verified", NEWER_REVISION, "0 16 * * 1-5", "America/New_York"
+        ),
+        archive_reader=Mock(return_value=caller.ReadBatch([entry])),
+    )
+
+    assert result["status"] == "skipped"
+    assert result["reason"] == "source_identity_mismatch"
+    assert diagnose.call_args.kwargs["expected_runtime_revision"] is None
+
+
+def test_opt_in_admits_prior_revision_report_in_daily_projection():
+    env = environment()
+    env["EXPECTED_RUNTIME_REVISION"] = NEWER_REVISION
+    env["SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION"] = "true"
+    entry = envelope()
+    entry["payload"]["diagnostics"]["runtime_revision"] = PRIOR_REVISION
+
+    result, readers = run(
+        environ=env,
+        observation=facts.SourceFacts(
+            "verified", NEWER_REVISION, "0 16 * * 1-5", "America/New_York"
+        ),
+        archive_reader=Mock(return_value=caller.ReadBatch([entry])),
+    )
+
+    assert result["status"] == "prepared"
+    assert result["projected_run_count"] == 1
+    readers["publisher"].assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "bad_revision",
+    [
+        "bad",
+        "other-service-00001-abc",
+        NEWER_REVISION.replace("-00002-", "-00003-"),
+    ],
+)
+def test_opt_in_rejects_invalid_prior_report_revisions(bad_revision):
+    env = environment()
+    env["EXPECTED_RUNTIME_REVISION"] = NEWER_REVISION
+    env["SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION"] = "true"
+    entry = envelope()
+    entry["payload"]["diagnostics"]["runtime_revision"] = bad_revision
+
+    result, readers = run(
+        environ=env,
+        observation=facts.SourceFacts(
+            "verified", NEWER_REVISION, "0 16 * * 1-5", "America/New_York"
+        ),
+        archive_reader=Mock(return_value=caller.ReadBatch([entry])),
+    )
+
+    assert result["status"] == "prepared"
+    assert result["projected_run_count"] == 0
+    readers["publisher"].assert_not_called()
+
+
+@pytest.mark.parametrize("mutation", ["service", "project", "scope", "hash", "revision"])
+def test_opt_in_still_rejects_invalid_reports(mutation):
+    env = environment()
+    env["EXPECTED_RUNTIME_REVISION"] = NEWER_REVISION
+    env["SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION"] = "true"
+    entry = envelope()
+    entry["payload"]["diagnostics"]["runtime_revision"] = PRIOR_REVISION
+    payload = entry["payload"]
+    if mutation == "service":
+        payload["service_name"] = "other-service"
+    elif mutation == "project":
+        payload["project_id"] = "other-project"
+    elif mutation == "scope":
+        payload["account_scope"] = "paper"
+        payload["runtime_target"]["account_scope"] = "paper"
+    elif mutation == "hash":
+        payload["summary"]["account_observation"]["account_hash"] = "OTHER-HASH"
+    else:
+        payload["diagnostics"]["runtime_revision"] = "INVALID REVISION"
+
+    result, _readers = run(
+        environ=env,
+        observation=facts.SourceFacts(
+            "verified", NEWER_REVISION, "0 16 * * 1-5", "America/New_York"
+        ),
+        archive_reader=Mock(return_value=caller.ReadBatch([entry])),
+    )
+
+    if mutation == "hash":
+        assert result["status"] == "skipped"
+        assert result["reason"] == "source_identity_mismatch"
+    else:
+        assert result["status"] == "prepared"
+        assert result["projected_run_count"] == 0
+
+
+def test_opt_in_still_rejects_a_malformed_present_serving_revision():
+    env = environment()
+    env["SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION"] = "true"
+    result, readers = run(
+        environ=env,
+        observation=facts.SourceFacts("verified", "INVALID REVISION"),
+    )
+    assert result == {
+        "status": "skipped",
+        "reason": "service_revision_unavailable",
+        "source_facts": "verified",
+    }
+    readers["archive_reader"].assert_not_called()
+
+
+def test_opt_in_keeps_missing_serving_facts_resilient():
+    env = environment()
+    env["SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION"] = "true"
+    entry = envelope()
+    entry["payload"]["diagnostics"]["runtime_revision"] = PRIOR_REVISION
+    result, readers = run(
+        environ=env,
+        observation=facts.SourceFacts("service_traffic_unconfirmed"),
+        archive_reader=Mock(return_value=caller.ReadBatch([entry])),
+    )
+    assert result["status"] == "prepared"
+    assert result["projected_run_count"] == 1
+    readers["archive_reader"].assert_called_once()
+
+    for bad_rev in ("bad", "other-service-00001-abc"):
+        bad_entry = envelope()
+        bad_entry["payload"]["diagnostics"]["runtime_revision"] = bad_rev
+        bad_res, _ = run(
+            environ=env,
+            observation=facts.SourceFacts("service_traffic_unconfirmed"),
+            archive_reader=Mock(return_value=caller.ReadBatch([bad_entry])),
+        )
+        assert bad_res["projected_run_count"] == 0
+        assert bad_res["revision_policy_dropped"] == 1
+
+
+@pytest.mark.parametrize("missing_kind", ["absent_key", "none_value", "int_value", "no_diagnostics"])
+def test_opt_in_rejects_missing_or_non_string_runtime_revision(missing_kind):
+    env = environment()
+    env["EXPECTED_RUNTIME_REVISION"] = NEWER_REVISION
+    env["SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION"] = "true"
+    entry = envelope()
+    if missing_kind == "absent_key":
+        entry["payload"]["diagnostics"].pop("runtime_revision", None)
+    elif missing_kind == "none_value":
+        entry["payload"]["diagnostics"]["runtime_revision"] = None
+    elif missing_kind == "int_value":
+        entry["payload"]["diagnostics"]["runtime_revision"] = 12345
+    else:
+        entry["payload"].pop("diagnostics", None)
+
+    result, readers = run(
+        environ=env,
+        observation=facts.SourceFacts(
+            "verified", NEWER_REVISION, "0 16 * * 1-5", "America/New_York"
+        ),
+        archive_reader=Mock(return_value=caller.ReadBatch([entry])),
+    )
+
+    assert result["status"] == "prepared"
+    assert result["projected_run_count"] == 0
+    assert result["revision_policy_dropped"] == 1
+    readers["publisher"].assert_not_called()
