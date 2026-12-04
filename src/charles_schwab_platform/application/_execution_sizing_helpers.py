@@ -271,7 +271,6 @@ def _format_small_account_whole_share_bootstrap_notes(
     return (message,)
 
 
-
 def _candidate_compatibility_symbols(*, portfolio: dict, allocation: Mapping, target_values: dict) -> tuple[str, ...]:
     candidate_symbols = tuple(
         dict.fromkeys(
@@ -305,7 +304,6 @@ def _can_bootstrap_whole_share(
     return (
         quantity <= 0.0
         and 0.0 < target_value < limit_price
-        and limit_price > 0.0
         and estimated_buying_power >= limit_price
         and _should_bootstrap_whole_share_buy(symbol, target_value=target_value, limit_price=limit_price)
     )

@@ -32,6 +32,11 @@ from quant_platform_kit.common.order_status import compute_confirmed_sell_releas
 
 from quant_platform_kit.common.cash_sweep import should_sell_cash_sweep_to_fund_whole_share_buy
 from quant_platform_kit.common.small_account_compatibility import (
+    DEFAULT_EXISTING_WHOLE_SHARE_RETENTION_SYMBOLS as DEFAULT_EXISTING_WHOLE_SHARE_RETENTION_SYMBOLS,
+    DEFAULT_WHOLE_SHARE_BOOTSTRAP_MIN_TARGET_SHARE_RATIO_BY_SYMBOL as DEFAULT_WHOLE_SHARE_BOOTSTRAP_MIN_TARGET_SHARE_RATIO_BY_SYMBOL,
+    DEFAULT_WHOLE_SHARE_RETENTION_MIN_TARGET_SHARE_RATIO_BY_SYMBOL as DEFAULT_WHOLE_SHARE_RETENTION_MIN_TARGET_SHARE_RATIO_BY_SYMBOL,
+    SMALL_ACCOUNT_SAFE_HAVEN_CASH_SUBSTITUTE_LIMIT_USD as QPK_SMALL_ACCOUNT_SAFE_HAVEN_CASH_SUBSTITUTE_LIMIT_USD,
+    apply_small_account_cash_compatibility as apply_small_account_cash_compatibility,
     build_small_account_allocation_drift_notes,
     format_small_account_allocation_drift_notes,
     format_small_account_cash_substitution_notes,
@@ -39,19 +44,6 @@ from quant_platform_kit.common.small_account_compatibility import (
 from quant_platform_kit.common.models import OrderIntent
 from quant_platform_kit.common.quantity import format_quantity
 from quant_platform_kit.execution import SessionGuardRejected
-
-
-@dataclass(frozen=True)
-class ExecutionCycleResult:
-    plan: dict
-    portfolio: dict
-    execution: dict
-    allocation: dict
-    trade_logs: tuple[str, ...]
-    submitted_orders: tuple[dict, ...] = ()
-    account_observation: dict[str, object] | None = None
-
-
 from charles_schwab_platform.application._execution_sizing_helpers import (
     DEFAULT_SAFE_HAVEN_CASH_SUBSTITUTE_THRESHOLD_USD as DEFAULT_SAFE_HAVEN_CASH_SUBSTITUTE_THRESHOLD_USD,
     MIN_NOTIONAL_BUY_USD as MIN_NOTIONAL_BUY_USD,
@@ -75,6 +67,17 @@ from charles_schwab_platform.application._execution_sizing_helpers import (
     _should_top_up_existing_whole_share_buy as _should_top_up_existing_whole_share_buy,
     _small_account_drift_reference_targets as _small_account_drift_reference_targets,
 )
+
+
+@dataclass(frozen=True)
+class ExecutionCycleResult:
+    plan: dict
+    portfolio: dict
+    execution: dict
+    allocation: dict
+    trade_logs: tuple[str, ...]
+    submitted_orders: tuple[dict, ...] = ()
+    account_observation: dict[str, object] | None = None
 
 
 
