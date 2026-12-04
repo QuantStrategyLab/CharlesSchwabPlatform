@@ -22,13 +22,15 @@ if __package__ in {None, ""}:
             sys.path.insert(0, _path)
 
 from scripts import publish_runtime_daily_from_reports as caller
-from scripts.publish_account_facts_from_reports import REGION
+from scripts.publish_account_facts_from_reports import REGION, _REVISION_SUFFIX
 from scripts.runtime_daily_source_facts import (
     SAFE_REASONS,
     effective_schedule,
     read_source_facts,
 )
 from scripts.schwab_native_identity import check_token_load_status, verify_native_identity
+
+_ALLOW_PRIOR_REVISION_ENV = "SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION"
 
 _PUBLICATION_REASONS = frozenset(
     {
@@ -75,6 +77,126 @@ _NATIVE_IDENTITY_FAILURES = frozenset(
         "native_identity_mismatch",
     }
 )
+
+
+def _allow_prior_revision(environ: Mapping[str, str]) -> bool:
+    """Opt-in tolerance for a prior same-service revision; strict by default."""
+    value = environ.get(_ALLOW_PRIOR_REVISION_ENV)
+    return isinstance(value, str) and value.strip().lower() == "true"
+
+
+def _revision_service(revision: str) -> str | None:
+    """Return the Cloud Run service prefix of a generated revision name."""
+    parts = revision.rsplit("-", 2)
+    if len(parts) != 3:
+        return None
+    service, generation, suffix = parts
+    if (
+        service
+        and len(generation) == 5
+        and generation.isascii()
+        and generation.isdigit()
+        and len(suffix) == 3
+        and suffix.isascii()
+        and suffix.isalnum()
+        and suffix == suffix.lower()
+    ):
+        return service
+    return None
+
+
+def _expected_revision_conflict(
+    expected: object, actual: object, *, allow_prior: bool
+) -> bool:
+    """Default keeps the exact pin; opt-in accepts a valid same-service revision."""
+    if not expected:
+        return False
+    if (
+        not isinstance(expected, str)
+        or caller._REVISION.fullmatch(expected) is None
+        or not isinstance(actual, str)
+        or caller._REVISION.fullmatch(actual) is None
+    ):
+        return True
+    if expected == actual:
+        return False
+    if not allow_prior:
+        return True
+    expected_service = _revision_service(expected)
+    actual_service = _revision_service(actual)
+    return (
+        expected_service is None
+        or actual_service is None
+        or expected_service != actual_service
+    )
+
+
+def _prior_revision_rejected(
+    expected_revision: str | None, actual_revision: object, service_name: str
+) -> bool:
+    """Mirror the account-facts prior-revision predicate for archived reports."""
+    if (
+        not isinstance(actual_revision, str)
+        or caller._REVISION.fullmatch(actual_revision) is None
+        or not actual_revision.startswith(service_name)
+    ):
+        return True
+    actual_match = _REVISION_SUFFIX.fullmatch(actual_revision[len(service_name) :])
+    if actual_match is None:
+        return True
+    actual_gen = int(actual_match.group(1))
+    if actual_gen < 1:
+        return True
+    if expected_revision is None:
+        return False
+    expected_match = (
+        _REVISION_SUFFIX.fullmatch(expected_revision[len(service_name) :])
+        if expected_revision.startswith(service_name)
+        else None
+    )
+    if expected_match is None:
+        return True
+    expected_gen = int(expected_match.group(1))
+    return (
+        actual_gen > expected_gen
+        or (actual_gen == expected_gen and actual_revision != expected_revision)
+    )
+
+
+def _admit_revision_batch(
+    batch: caller.ReadBatch,
+    *,
+    expected_revision: str | None,
+    service_name: str,
+    allow_prior: bool,
+) -> caller.ReadBatch:
+    """Keep only reports admitted by the configured revision mode."""
+    entries: list[object] = []
+    for entry in batch.entries:
+        if isinstance(entry, Mapping):
+            payload = entry.get("payload")
+            diagnostics = (
+                payload.get("diagnostics") if isinstance(payload, Mapping) else None
+            )
+            revision = (
+                diagnostics.get("runtime_revision")
+                if isinstance(diagnostics, Mapping)
+                else None
+            )
+            if isinstance(revision, str):
+                rejected = (
+                    _prior_revision_rejected(
+                        expected_revision, revision, service_name
+                    )
+                    if allow_prior
+                    else revision != expected_revision
+                )
+                if rejected:
+                    continue
+        entries.append(entry)
+    return caller.ReadBatch(
+        entries, read_failed=batch.read_failed, truncated=batch.truncated
+    )
 
 
 def _sealed_projection_record(
@@ -335,8 +457,14 @@ def run_daily(
             if verify_native_identity_only:
                 return {"status": "native_identity_verified"}
         facts = fact_reader(environ)
+        allow_prior = _allow_prior_revision(environ)
         expected = environ.get("EXPECTED_RUNTIME_REVISION")
-        if expected and (
+        # Default keeps the existing pin-only check. Opt-in still rejects a
+        # malformed present revision instead of silently dropping the pin.
+        requires_revision = bool(expected) or (
+            allow_prior and facts.runtime_revision is not None
+        )
+        if requires_revision and (
             not isinstance(facts.runtime_revision, str)
             or caller._REVISION.fullmatch(facts.runtime_revision) is None
         ):
@@ -347,14 +475,26 @@ def run_daily(
                 if facts.reason in SAFE_REASONS
                 else "service_unavailable",
             }
-        if expected and expected != facts.runtime_revision:
+        if _expected_revision_conflict(
+            expected, facts.runtime_revision, allow_prior=allow_prior
+        ):
             return {"status": "skipped", "reason": "service_revision_mismatch"}
-        batch = archive_reader(report_prefix=prefix, observed_at=now)
+        # Opt-in: admit valid archived reports from the same service at any revision.
+        projection_revision = None if allow_prior else facts.runtime_revision
+        raw_batch = archive_reader(report_prefix=prefix, observed_at=now)
+        batch = raw_batch
+        if allow_prior or isinstance(facts.runtime_revision, str):
+            batch = _admit_revision_batch(
+                raw_batch,
+                expected_revision=facts.runtime_revision if isinstance(facts.runtime_revision, str) else None,
+                service_name=caller.TARGET["service"],
+                allow_prior=allow_prior,
+            )
         prepared = caller.prepare_daily(
             environ=environ,
             batch=batch,
             report_prefix=prefix,
-            expected_runtime_revision=facts.runtime_revision,
+            expected_runtime_revision=projection_revision,
             observed_at=now,
             session_dates_loader=session_dates_loader,
             schedule_provider=lambda policy, **kwargs: effective_schedule(
@@ -372,9 +512,9 @@ def run_daily(
                 try:
                     counts = caller.diagnose_identity_mismatch(
                         environ=environ,
-                        batch=batch,
+                        batch=raw_batch,
                         report_prefix=prefix,
-                        expected_runtime_revision=facts.runtime_revision,
+                        expected_runtime_revision=projection_revision,
                         observed_at=now,
                     )
                     if _valid_mismatch_counts(counts):
@@ -397,9 +537,9 @@ def run_daily(
             result.update(
                 _zero_run_diagnostics(
                     prepared,
-                    batch=batch,
+                    batch=raw_batch,
                     report_prefix=prefix,
-                    expected_runtime_revision=facts.runtime_revision,
+                    expected_runtime_revision=projection_revision,
                     observed_at=now,
                 )
             )

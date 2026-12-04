@@ -42,9 +42,128 @@ from scripts.project_digest_candidates import (
 )
 from scripts.publish_account_facts_from_reports import (
     REGION,
+    _REVISION_SUFFIX,
+    _env_allow_prior_revision,
     project_schwab_account_facts_history,
 )
 from scripts.runtime_daily_source_facts import effective_schedule, read_source_facts
+
+_ALLOW_PRIOR_REVISION_ENV = "SCHWAB_RUNTIME_DAILY_ALLOW_PRIOR_REVISION"
+
+
+def _allow_prior_revision(environ: Mapping[str, str]) -> bool:
+    """Opt-in tolerance for a prior same-service revision; strict by default."""
+    value = environ.get(_ALLOW_PRIOR_REVISION_ENV)
+    return isinstance(value, str) and value.strip().lower() == "true"
+
+
+def _revision_service(revision: str) -> str | None:
+    """Return the Cloud Run service prefix of a generated revision name."""
+    parts = revision.rsplit("-", 2)
+    if len(parts) != 3:
+        return None
+    service, generation, suffix = parts
+    if (
+        service
+        and len(generation) == 5
+        and generation.isascii()
+        and generation.isdigit()
+        and len(suffix) == 3
+        and suffix.isascii()
+        and suffix.isalnum()
+        and suffix == suffix.lower()
+    ):
+        return service
+    return None
+
+
+def _expected_revision_conflict(
+    expected: object, actual: object, *, allow_prior: bool
+) -> bool:
+    """Default keeps the exact pin; opt-in accepts a valid same-service revision."""
+    if not expected:
+        return False
+    if (
+        not isinstance(expected, str)
+        or caller._REVISION.fullmatch(expected) is None
+        or not isinstance(actual, str)
+        or caller._REVISION.fullmatch(actual) is None
+    ):
+        return True
+    if expected == actual:
+        return False
+    if not allow_prior:
+        return True
+    expected_service = _revision_service(expected)
+    actual_service = _revision_service(actual)
+    return (
+        expected_service is None
+        or actual_service is None
+        or expected_service != actual_service
+    )
+
+
+def _prior_revision_rejected(
+    expected_revision: str, actual_revision: object, service_name: str
+) -> bool:
+    """Mirror the account-facts prior-revision predicate for archived reports."""
+    if (
+        not isinstance(actual_revision, str)
+        or caller._REVISION.fullmatch(actual_revision) is None
+        or not actual_revision.startswith(service_name)
+    ):
+        return True
+    actual_match = _REVISION_SUFFIX.fullmatch(actual_revision[len(service_name) :])
+    expected_match = (
+        _REVISION_SUFFIX.fullmatch(expected_revision[len(service_name) :])
+        if expected_revision.startswith(service_name)
+        else None
+    )
+    if actual_match is None or expected_match is None:
+        return True
+    actual_gen = int(actual_match.group(1))
+    expected_gen = int(expected_match.group(1))
+    return (
+        actual_gen < 1
+        or actual_gen > expected_gen
+        or (actual_gen == expected_gen and actual_revision != expected_revision)
+    )
+
+
+def _admit_revision_batch(
+    batch: caller.ReadBatch,
+    *,
+    expected_revision: str,
+    service_name: str,
+    allow_prior: bool,
+) -> caller.ReadBatch:
+    """Keep only reports admitted by the configured revision mode."""
+    entries: list[object] = []
+    for entry in batch.entries:
+        if isinstance(entry, Mapping):
+            payload = entry.get("payload")
+            diagnostics = (
+                payload.get("diagnostics") if isinstance(payload, Mapping) else None
+            )
+            revision = (
+                diagnostics.get("runtime_revision")
+                if isinstance(diagnostics, Mapping)
+                else None
+            )
+            if isinstance(revision, str):
+                rejected = (
+                    _prior_revision_rejected(
+                        expected_revision, revision, service_name
+                    )
+                    if allow_prior
+                    else revision != expected_revision
+                )
+                if rejected:
+                    continue
+        entries.append(entry)
+    return caller.ReadBatch(
+        entries, read_failed=batch.read_failed, truncated=batch.truncated
+    )
 
 
 def _safe_identity(environ: Mapping[str, str], account_hash: str) -> tuple[str, str]:
@@ -108,8 +227,10 @@ def _project_account_facts_from_archive(
     expected_runtime_revision: str,
     service_name: str,
     target_id: str,
+    account_hash: str,
     cash_currency: str | None,
     observed_at: dt.datetime,
+    allow_prior_revision: bool = False,
 ) -> tuple[dict[str, Any] | None, str, dict[str, int]]:
     """Read-only facts projection from archive entries. Never POSTs.
 
@@ -126,6 +247,22 @@ def _project_account_facts_from_archive(
         if not isinstance(payload, Mapping) or not isinstance(uri, str) or not uri:
             skip_counts["entry_shape_invalid"] = skip_counts.get("entry_shape_invalid", 0) + 1
             continue
+        # Account facts may come from a prior revision, so ownership must be
+        # proven by the independently selected hash before any NAV is admitted.
+        try:
+            identity_problem = caller._account_identity_problem(payload, account_hash)
+            scope_problem = caller._scope_problem(payload)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            identity_problem = "entry_identity_invalid"
+            scope_problem = "entry_scope_invalid"
+        if scope_problem is not None:
+            skip_counts["runtime_target_scope_mismatch"] = (
+                skip_counts.get("runtime_target_scope_mismatch", 0) + 1
+            )
+            continue
+        if identity_problem is not None:
+            skip_counts[identity_problem] = skip_counts.get(identity_problem, 0) + 1
+            continue
         projected = project_schwab_account_facts_history(
             payload,
             source_report_uri=uri,
@@ -134,6 +271,7 @@ def _project_account_facts_from_archive(
             expected_runtime_revision=expected_runtime_revision,
             expected_target_id=target_id,
             expected_cash_currency=cash_currency,
+            allow_prior_revision=allow_prior_revision,
             now=observed_at,
         )
         if projected.get("status") == "skipped":
@@ -156,6 +294,7 @@ def _resolve_account_facts(
     report_prefix: str,
     expected_runtime_revision: str,
     target_id: str,
+    account_hash: str,
     observed_at: dt.datetime,
     candidates_output: Path,
 ) -> tuple[dict[str, Any] | None, str, bool]:
@@ -191,8 +330,13 @@ def _resolve_account_facts(
         expected_runtime_revision=expected_runtime_revision,
         service_name=service_raw.strip(),
         target_id=target_id,
+        account_hash=account_hash,
         cash_currency=cash_currency,
         observed_at=observed_at,
+        # Digest must not relax just because the account-facts publisher did.
+        allow_prior_revision=(
+            _allow_prior_revision(environ) and _env_allow_prior_revision(environ)
+        ),
     )
     if facts is None:
         # Encode amount-free skip histogram into source tag for logs
@@ -256,16 +400,27 @@ def emit_digest_candidates(
         or caller._REVISION.fullmatch(facts.runtime_revision) is None
     ):
         return {"status": "skipped", "reason": "service_revision_unavailable"}
+    allow_prior = _allow_prior_revision(environ)
     expected = environ.get("EXPECTED_RUNTIME_REVISION")
-    if expected and expected != facts.runtime_revision:
+    if _expected_revision_conflict(
+        expected, facts.runtime_revision, allow_prior=allow_prior
+    ):
         return {"status": "skipped", "reason": "service_revision_mismatch"}
+    # Opt-in: admit valid archived reports from the same service at any revision.
+    projection_revision = None if allow_prior else facts.runtime_revision
 
     batch = archive_reader(report_prefix=prefix, observed_at=now)
+    batch = _admit_revision_batch(
+        batch,
+        expected_revision=facts.runtime_revision,
+        service_name=caller.TARGET["service"],
+        allow_prior=allow_prior,
+    )
     prepared = caller.prepare_daily(
         environ=environ,
         batch=batch,
         report_prefix=prefix,
-        expected_runtime_revision=facts.runtime_revision,
+        expected_runtime_revision=projection_revision,
         observed_at=now,
         session_dates_loader=session_dates_loader,
         schedule_provider=lambda policy_arg, **kwargs: effective_schedule(
@@ -289,6 +444,7 @@ def emit_digest_candidates(
         report_prefix=prefix,
         expected_runtime_revision=facts.runtime_revision,
         target_id=tid,
+        account_hash=account_hash,
         observed_at=now,
         candidates_output=output_path,
     )
@@ -301,7 +457,7 @@ def emit_digest_candidates(
             source = entry["payload"]
             if (caller._report_provenance_passes(source,
                     object_uri=entry["object_uri"], report_prefix=prefix,
-                    expected_runtime_revision=facts.runtime_revision, observed_at=now)
+                    expected_runtime_revision=projection_revision, observed_at=now)
                     and caller._account_identity_problem(source, account_hash) is None):
                 notification_reports.append(source)
         except (KeyError, TypeError, ValueError, AttributeError):
