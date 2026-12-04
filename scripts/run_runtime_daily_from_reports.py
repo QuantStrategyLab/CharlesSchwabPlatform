@@ -25,7 +25,10 @@ from scripts import publish_runtime_daily_from_reports as caller
 from scripts.publish_account_facts_from_reports import REGION
 from scripts.runtime_daily_source_facts import (
     SAFE_REASONS,
+    admit_revision_batch,
+    allow_prior_revision,
     effective_schedule,
+    expected_revision_conflict,
     read_source_facts,
 )
 from scripts.schwab_native_identity import check_token_load_status, verify_native_identity
@@ -335,8 +338,14 @@ def run_daily(
             if verify_native_identity_only:
                 return {"status": "native_identity_verified"}
         facts = fact_reader(environ)
+        allow_prior = allow_prior_revision(environ)
         expected = environ.get("EXPECTED_RUNTIME_REVISION")
-        if expected and (
+        # Default keeps the existing pin-only check. Opt-in still rejects a
+        # malformed present revision instead of silently dropping the pin.
+        requires_revision = bool(expected) or (
+            allow_prior and facts.runtime_revision is not None
+        )
+        if requires_revision and (
             not isinstance(facts.runtime_revision, str)
             or caller._REVISION.fullmatch(facts.runtime_revision) is None
         ):
@@ -347,14 +356,24 @@ def run_daily(
                 if facts.reason in SAFE_REASONS
                 else "service_unavailable",
             }
-        if expected and expected != facts.runtime_revision:
+        if expected_revision_conflict(
+            expected, facts.runtime_revision, allow_prior=allow_prior
+        ):
             return {"status": "skipped", "reason": "service_revision_mismatch"}
-        batch = archive_reader(report_prefix=prefix, observed_at=now)
+        # Opt-in: admit valid archived reports from the same service at any prior revision.
+        projection_revision = None if allow_prior else facts.runtime_revision
+        raw_batch = archive_reader(report_prefix=prefix, observed_at=now)
+        batch, revision_policy_dropped = admit_revision_batch(
+            raw_batch,
+            expected_revision=facts.runtime_revision if isinstance(facts.runtime_revision, str) else None,
+            service_name=caller.TARGET["service"],
+            allow_prior=allow_prior,
+        )
         prepared = caller.prepare_daily(
             environ=environ,
             batch=batch,
             report_prefix=prefix,
-            expected_runtime_revision=facts.runtime_revision,
+            expected_runtime_revision=projection_revision,
             observed_at=now,
             session_dates_loader=session_dates_loader,
             schedule_provider=lambda policy, **kwargs: effective_schedule(
@@ -372,9 +391,9 @@ def run_daily(
                 try:
                     counts = caller.diagnose_identity_mismatch(
                         environ=environ,
-                        batch=batch,
+                        batch=raw_batch,
                         report_prefix=prefix,
-                        expected_runtime_revision=facts.runtime_revision,
+                        expected_runtime_revision=projection_revision,
                         observed_at=now,
                     )
                     if _valid_mismatch_counts(counts):
@@ -397,12 +416,14 @@ def run_daily(
             result.update(
                 _zero_run_diagnostics(
                     prepared,
-                    batch=batch,
+                    batch=raw_batch,
                     report_prefix=prefix,
-                    expected_runtime_revision=facts.runtime_revision,
+                    expected_runtime_revision=projection_revision,
                     observed_at=now,
                 )
             )
+            if revision_policy_dropped > 0:
+                result["revision_policy_dropped"] = revision_policy_dropped
         if publish:
             expected_origin = caller.approved_console_origin(environ)
             expected_sync_url = (
