@@ -61,7 +61,7 @@ class SharedActionIntegrationTests(unittest.TestCase):
         self.assertEqual(policy["mode"], "enforce")
         self.assertNotIn("reviewer", policy)
         self.assertEqual(policy["review_routing"], {
-            "dispatch_mentions": ["@codex review", "@claude review"],
+            "dispatch_mentions": ["@claude review"],
         })
         self.assertIn(
             "GOVERNANCE_REVIEWERS_JSON: ${{ vars.GOVERNANCE_REVIEWERS_JSON }}",
