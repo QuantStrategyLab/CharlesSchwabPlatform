@@ -1617,18 +1617,18 @@ class Fuse2ReadbackSchwabTests(unittest.TestCase):
                         NewRiskDisposition.ALLOW_NEW_RISK,
                     )
 
-    def test_attention_notify_forwards_occurred_at_and_control_key_alias(self) -> None:
+    def test_attention_notify_forwards_occurred_at_control_key_and_dry_run_policy(self) -> None:
         from charles_schwab_platform.application import account_new_risk_gate_support as gate
 
         gate.reset_attention_sent_keys_for_tests()
         sent_texts: list[str] = []
-        portfolio = {
+        halt_portfolio = {
             "strategy_profile": "soxl_soxx_trend_income",
             "total_equity": 1000.0,
             "peak_equity_usd": 1000.0,
             "account_new_risk_snapshot": {"production_drift_status": "critical"},
         }
-        admission = gate.evaluate_portfolio_new_risk_admission(portfolio)
+        halt_admission = gate.evaluate_portfolio_new_risk_admission(halt_portfolio)
         env = {
             "QSL_NOTIFY_LANG": "zh",
             "SCHWAB_ACCOUNT_HASH": "",
@@ -1637,9 +1637,9 @@ class Fuse2ReadbackSchwabTests(unittest.TestCase):
         }
         with patch.dict(os.environ, env, clear=False):
             counts = gate.maybe_publish_attention_for_admission(
-                admission,
-                portfolio=portfolio,
-                snapshot=gate.build_snapshot_from_portfolio(portfolio),
+                halt_admission,
+                portfolio=halt_portfolio,
+                snapshot=gate.build_snapshot_from_portfolio(halt_portfolio),
                 occurred_at="2026-12-08T20:45:00+00:00",
                 telegram_sender=lambda *, text, **_kw: sent_texts.append(text) or True,
                 log_message=lambda *_a, **_k: None,
@@ -1647,7 +1647,124 @@ class Fuse2ReadbackSchwabTests(unittest.TestCase):
         self.assertEqual(counts.get("sent"), 1)
         self.assertEqual(len(sent_texts), 1)
         body = sent_texts[0]
+        self.assertIn("••02", body)
+        self.assertIn("2026-12-09 04:45:00 SGT", body)
         self.assertNotIn("账户未知", body)
         self.assertNotIn("运行时间：未知", body)
         self.assertNotIn("调用方未提供具体原因码", body)
         self.assertIn("PRODUCTION_DRIFT_CRITICAL", body)
+
+        # attention_run_context() non-null occurred_at takes precedence over explicit occurred_at
+        gate.reset_attention_sent_keys_for_tests()
+        override_texts: list[str] = []
+        with (
+            patch.dict(os.environ, env, clear=False),
+            patch(
+                "charles_schwab_platform.notifications.unified.attention_run_context",
+                return_value={"occurred_at": "2026-12-08T21:00:00+00:00"},
+            ),
+        ):
+            override_counts = gate.maybe_publish_attention_for_admission(
+                halt_admission,
+                portfolio=halt_portfolio,
+                snapshot=gate.build_snapshot_from_portfolio(halt_portfolio),
+                occurred_at="2026-12-08T20:45:00+00:00",
+                telegram_sender=lambda *, text, **_kw: override_texts.append(text) or True,
+                log_message=lambda *_a, **_k: None,
+            )
+        self.assertEqual(override_counts.get("sent"), 1)
+        self.assertIn("2026-12-09 05:00:00 SGT", override_texts[0])
+
+        # Dry-run suppresses routine ACTION pages while still paging HALT emergencies
+        gate.reset_attention_sent_keys_for_tests()
+        action_portfolio = {
+            "strategy_profile": "soxl_soxx_trend_income",
+            "total_equity": 1000.0,
+            "peak_equity_usd": 1000.0,
+            "account_new_risk_snapshot": {"production_drift_status": "review"},
+        }
+        action_admission = gate.evaluate_portfolio_new_risk_admission(action_portfolio)
+        dry_run_texts: list[str] = []
+        with patch.dict(os.environ, env, clear=False):
+            action_counts = gate.maybe_publish_attention_for_admission(
+                action_admission,
+                portfolio=action_portfolio,
+                snapshot=gate.build_snapshot_from_portfolio(action_portfolio),
+                occurred_at="2026-12-08T20:45:00+00:00",
+                dry_run_only=True,
+                telegram_sender=lambda *, text, **_kw: dry_run_texts.append(text) or True,
+                log_message=lambda *_a, **_k: None,
+            )
+            self.assertEqual(action_counts, {"sent": 0, "skipped": 1, "failed": 0})
+            self.assertEqual(dry_run_texts, [])
+
+            halt_counts = gate.maybe_publish_attention_for_admission(
+                halt_admission,
+                portfolio=halt_portfolio,
+                snapshot=gate.build_snapshot_from_portfolio(halt_portfolio),
+                occurred_at="2026-12-08T20:45:00+00:00",
+                dry_run_only=True,
+                telegram_sender=lambda *, text, **_kw: dry_run_texts.append(text) or True,
+                log_message=lambda *_a, **_k: None,
+            )
+            self.assertEqual(halt_counts.get("sent"), 1)
+            self.assertEqual(len(dry_run_texts), 1)
+
+        # execute_rebalance_cycle forwards dry_run_only and UTC ISO occurred_at
+        called: list[dict[str, object]] = []
+        plan = {
+            "account_hash": "demo",
+            "allocation": {
+                "target_mode": "value",
+                "strategy_symbols": ("SOXL",),
+                "risk_symbols": ("SOXL",),
+                "income_symbols": (),
+                "safe_haven_symbols": (),
+                "targets": {"SOXL": 400.0},
+            },
+            "portfolio": {
+                "market_values": {"SOXL": 0.0},
+                "quantities": {"SOXL": 0},
+                "total_equity": 50_000.0,
+                "liquid_cash": 500.0,
+                "cash_sweep_symbol": None,
+                "account_new_risk_snapshot": {
+                    "observation_status": "COMPLETE",
+                    "reconciliation_status": "VERIFIED",
+                    "circuit_breaker_state": "CLOSED",
+                    "production_drift_status": "review",
+                },
+            },
+            "execution": {"trade_threshold_value": 10.0, "reserved_cash": 0.0},
+        }
+        with patch(
+            "charles_schwab_platform.application.execution_service.maybe_publish_attention_for_admission",
+            side_effect=lambda *a, **kw: called.append(kw) or {"sent": 0, "skipped": 1, "failed": 0},
+        ):
+            for flag in (True, False):
+                execute_rebalance_cycle(
+                    client=object(),
+                    plan=plan,
+                    portfolio=dict(plan["portfolio"]),
+                    execution=dict(plan["execution"]),
+                    allocation=dict(plan["allocation"]),
+                    fetch_managed_snapshot=lambda _client: None,
+                    market_data_port=CallableMarketDataPort(
+                        quote_loader=lambda symbol: QuoteSnapshot(
+                            symbol=symbol, as_of="2026-08-24", last_price=100.0, ask_price=100.0
+                        )
+                    ),
+                    load_plan=lambda _snapshot: (plan, plan["portfolio"], plan["execution"], plan["allocation"]),
+                    execution_port=CallableExecutionPort(lambda _order: None),
+                    translator=build_translator("en"),
+                    limit_buy_premium=1.0,
+                    sell_settle_delay_sec=0,
+                    publish_order_issue=lambda _message: None,
+                    dry_run_only=flag,
+                )
+        self.assertEqual(len(called), 2)
+        self.assertIs(called[0]["dry_run_only"], True)
+        self.assertIs(called[1]["dry_run_only"], False)
+        for call_kw in called:
+            self.assertIsInstance(call_kw.get("occurred_at"), str)
+            self.assertIn("T", str(call_kw["occurred_at"]))

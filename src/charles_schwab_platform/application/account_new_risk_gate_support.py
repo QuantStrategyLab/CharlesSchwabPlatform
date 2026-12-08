@@ -874,7 +874,7 @@ def maybe_publish_attention_for_admission(
     plan: Mapping[str, Any] | None = None,
     snapshot: InjectedReconciliationSnapshot | None = None,
     occurred_at: Any | None = None,
-    run_url: str | None = None,
+    dry_run_only: bool = False,
     telegram_sender: Any | None = None,
     log_message: Any = print,
 ) -> Mapping[str, int]:
@@ -926,6 +926,8 @@ def maybe_publish_attention_for_admission(
             previous = execution.get("notification_approved_gates") or []
             execution["notification_approved_gates"] = previous if approved[0] in previous else [*previous, *approved]
             notification_kwargs["approved_gate_reasons"] = approved
+    if dry_run_only and decision.level.value != "halt":
+        return {"sent": 0, "skipped": 1, "failed": 0}
     effective_occurred_at = occurred_at
     if effective_occurred_at is None and execution is not None:
         effective_occurred_at = execution.get("started_at") or execution.get("occurred_at")
@@ -938,7 +940,6 @@ def maybe_publish_attention_for_admission(
         guard_reason_codes=reasons,
         daily_loss_context=_mapping_or_empty(portfolio.get("account_new_risk_snapshot")),
         occurred_at=effective_occurred_at,
-        run_url=run_url,
         previous_level=None,
         already_sent_keys=list(_attention_sent_keys),
         record_sent_key=_attention_sent_keys.add,
