@@ -1396,3 +1396,82 @@ def test_probe_external_flow_empty_source_is_not_complete():
     projected = attach_external_flow_snapshot({"account_hash": raw["account_hash"], "observed_finished_at": END}, raw, enabled=True)
     assert projected["externalFlow"]["windows"][0]["coverage"] == "incomplete"
     assert projected["externalFlow"]["windows"][0]["records"] == []
+
+
+def test_handle_schwab_cycle_enforces_console_pause_and_attaches_diagnostics(monkeypatch):
+    from charles_schwab_platform import http_routes
+    from charles_schwab_platform.application import runtime_control_client
+
+    paused = runtime_control_client.RuntimeControlDecision(
+        configured=True,
+        ok=True,
+        found=True,
+        observation_role="paused",
+        execution_mode="paused",
+        strategy_profile="schd_dividend",
+        trading_enabled=False,
+        risk_tier=None,
+        revision=11,
+        reason="control_plane_paused",
+    )
+    captured = {}
+    built_report = {"diagnostics": {}, "summary": {}}
+
+    def fake_fetch(*, platform, account, **_kwargs):
+        captured["platform"] = platform
+        captured["account"] = account
+        return paused
+
+    class _FakeComposer:
+        def build_reporting_adapters(self):
+            return types.SimpleNamespace(build_log_context=lambda: {})
+
+        def build_client(self):
+            return object()
+
+    def fake_build_composer(*, dry_run_only_override=None):
+        captured["composer_dry_run"] = dry_run_only_override
+        return _FakeComposer()
+
+    def fake_build_report(log_context, dry_run_only_override=None):
+        captured["report_dry_run"] = dry_run_only_override
+        return built_report
+
+    fake_entry = types.SimpleNamespace(
+        RUNTIME_SETTINGS=types.SimpleNamespace(
+            runtime_target_enabled=True,
+            runtime_target=types.SimpleNamespace(account_scope="live"),
+        ),
+        SERVICE_NAME="charles-schwab-quant-service",
+        build_composer=fake_build_composer,
+        build_execution_report=fake_build_report,
+        signal_provenance=types.SimpleNamespace(reset=lambda: None),
+        load_strategy_plugin_signals=lambda: ({}, None),
+        attach_strategy_plugin_report=lambda *args, **kwargs: None,
+        log_runtime_event=lambda *args, **kwargs: None,
+        _schwab_market_open_now=lambda: (False, None),
+        _schwab_force_run_env=lambda: False,
+        os=types.SimpleNamespace(getenv=lambda *args, **kwargs: ""),
+        MARKET="US",
+        MARKET_CALENDAR="NYSE",
+        MARKET_TIMEZONE="America/New_York",
+        finalize_runtime_report=lambda *args, **kwargs: None,
+        persist_execution_report=lambda *args, **kwargs: False,
+        _runtime_revision_diagnostics=lambda **kwargs: kwargs,
+        attach_signal_data_provenance=lambda *args, **kwargs: None,
+        attach_terminal_fallback_execution_receipt=lambda *args, **kwargs: None,
+        _report_requires_digest_coverage=lambda *args, **kwargs: False,
+    )
+
+    monkeypatch.setattr(runtime_control_client, "fetch_runtime_control_config", fake_fetch)
+    monkeypatch.setattr(http_routes, "entry", lambda: fake_entry)
+
+    body, status = http_routes._handle_schwab_cycle(dry_run_only_override=False)
+
+    assert status == 200
+    assert captured["platform"] == "schwab"
+    assert captured["account"] == "live"
+    assert captured["composer_dry_run"] is True
+    assert captured["report_dry_run"] is True
+    assert built_report["diagnostics"]["runtime_control"]["reason"] == "control_plane_paused"
+    assert built_report["diagnostics"]["runtime_control"]["trading_enabled"] is False
