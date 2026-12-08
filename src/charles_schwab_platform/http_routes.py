@@ -106,10 +106,10 @@ def _handle_schwab_cycle(*, dry_run_only_override: bool | None=None, response_bo
                 print('unified_notification_failed reason=non_execution_report_unconfirmed coverage=unknown', flush=True)
         return ('Runtime Target Disabled', 200)
     control_decision = None
-    if dry_run_only_override is None:
+    if dry_run_only_override is not True:
         from charles_schwab_platform.application.runtime_control_client import fetch_runtime_control_config
-        rt = getattr(entry().RUNTIME_SETTINGS, 'runtime_target', None)
-        acct_key = getattr(rt, 'account_scope', None) or getattr(entry(), 'SERVICE_NAME', '') or 'live'
+        rt = getattr(getattr(entry(), 'RUNTIME_SETTINGS', None), 'runtime_target', None)
+        acct_key = getattr(rt, 'account_scope', None) or getattr(entry(), 'SERVICE_NAME', None) or 'live'
         control_decision = fetch_runtime_control_config(platform='schwab', account=str(acct_key))
         if control_decision.configured and not control_decision.trading_enabled:
             dry_run_only_override = True
