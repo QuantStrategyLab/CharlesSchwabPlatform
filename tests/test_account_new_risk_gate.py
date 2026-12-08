@@ -1616,3 +1616,38 @@ class Fuse2ReadbackSchwabTests(unittest.TestCase):
                         gate.evaluate_cycle_new_risk_admission().disposition,
                         NewRiskDisposition.ALLOW_NEW_RISK,
                     )
+
+    def test_attention_notify_forwards_occurred_at_and_control_key_alias(self) -> None:
+        from charles_schwab_platform.application import account_new_risk_gate_support as gate
+
+        gate.reset_attention_sent_keys_for_tests()
+        sent_texts: list[str] = []
+        portfolio = {
+            "strategy_profile": "soxl_soxx_trend_income",
+            "total_equity": 1000.0,
+            "peak_equity_usd": 1000.0,
+            "account_new_risk_snapshot": {"production_drift_status": "critical"},
+        }
+        admission = gate.evaluate_portfolio_new_risk_admission(portfolio)
+        env = {
+            "QSL_NOTIFY_LANG": "zh",
+            "SCHWAB_ACCOUNT_HASH": "",
+            "ACCOUNT_ALIAS": "",
+            "RUNTIME_CONTROL_ACCOUNT_KEY": "live-syn02",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            counts = gate.maybe_publish_attention_for_admission(
+                admission,
+                portfolio=portfolio,
+                snapshot=gate.build_snapshot_from_portfolio(portfolio),
+                occurred_at="2026-12-08T20:45:00+00:00",
+                telegram_sender=lambda *, text, **_kw: sent_texts.append(text) or True,
+                log_message=lambda *_a, **_k: None,
+            )
+        self.assertEqual(counts.get("sent"), 1)
+        self.assertEqual(len(sent_texts), 1)
+        body = sent_texts[0]
+        self.assertNotIn("账户未知", body)
+        self.assertNotIn("运行时间：未知", body)
+        self.assertNotIn("调用方未提供具体原因码", body)
+        self.assertIn("PRODUCTION_DRIFT_CRITICAL", body)

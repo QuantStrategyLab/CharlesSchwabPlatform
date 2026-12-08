@@ -271,13 +271,19 @@ def execute_rebalance_cycle(
         # Cloud Logging / dry-run verification need stdout; trade_logs alone are not persisted.
         print(gate_diagnostic_message, flush=True)
         trade_logs.append(gate_diagnostic_message)
-        attention_counts = maybe_publish_attention_for_admission(
-            admission,
-            portfolio=portfolio,
-            execution=execution,
-            plan=plan,
-            snapshot=cycle_snapshot,
-        )
+        if dry_run_only:
+            attention_counts = {"sent": 0, "skipped": 1, "failed": 0}
+        else:
+            from datetime import datetime, timezone
+
+            attention_counts = maybe_publish_attention_for_admission(
+                admission,
+                portfolio=portfolio,
+                execution=execution,
+                plan=plan,
+                snapshot=cycle_snapshot,
+                occurred_at=datetime.now(timezone.utc).isoformat(),
+            )
         attention_message = (
             "[Attention notify] "
             f"sent={attention_counts.get('sent', 0)} "

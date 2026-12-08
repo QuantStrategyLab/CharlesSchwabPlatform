@@ -846,7 +846,7 @@ def _resolve_attention_account_alias(
             ("account_alias", "account_hash", "account_id", "account"),
             require_str=False,
         )
-        or _first_env_nonempty("SCHWAB_ACCOUNT_HASH", "ACCOUNT_ALIAS")
+        or _first_env_nonempty("SCHWAB_ACCOUNT_HASH", "ACCOUNT_ALIAS", "RUNTIME_CONTROL_ACCOUNT_KEY")
     )
     if not text:
         return "unknown"
@@ -873,6 +873,8 @@ def maybe_publish_attention_for_admission(
     execution: Mapping[str, Any] | None = None,
     plan: Mapping[str, Any] | None = None,
     snapshot: InjectedReconciliationSnapshot | None = None,
+    occurred_at: Any | None = None,
+    run_url: str | None = None,
     telegram_sender: Any | None = None,
     log_message: Any = print,
 ) -> Mapping[str, int]:
@@ -924,6 +926,9 @@ def maybe_publish_attention_for_admission(
             previous = execution.get("notification_approved_gates") or []
             execution["notification_approved_gates"] = previous if approved[0] in previous else [*previous, *approved]
             notification_kwargs["approved_gate_reasons"] = approved
+    effective_occurred_at = occurred_at
+    if effective_occurred_at is None and execution is not None:
+        effective_occurred_at = execution.get("started_at") or execution.get("occurred_at")
     return publish_attention_telegram_transition(
         **notification_kwargs,
         decision=decision,
@@ -932,6 +937,8 @@ def maybe_publish_attention_for_admission(
         strategy_profile=profile,
         guard_reason_codes=reasons,
         daily_loss_context=_mapping_or_empty(portfolio.get("account_new_risk_snapshot")),
+        occurred_at=effective_occurred_at,
+        run_url=run_url,
         previous_level=None,
         already_sent_keys=list(_attention_sent_keys),
         record_sent_key=_attention_sent_keys.add,
