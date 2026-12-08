@@ -92,6 +92,16 @@ def attach_signal_data_provenance(report) -> None:
     except Exception:
         return
 
+def _apply_runtime_control_gate(dry_run_only_override: bool | None, *, account: str | None = None, fetcher=None):
+    from charles_schwab_platform.application.runtime_control_client import apply_runtime_control_gate
+    if account is not None:
+        acct_key = account
+    else:
+        rt = getattr(getattr(entry(), 'RUNTIME_SETTINGS', None), 'runtime_target', None)
+        acct_key = str(getattr(rt, 'account_scope', None) or getattr(entry(), 'SERVICE_NAME', None) or 'live')
+    return apply_runtime_control_gate(dry_run_only_override, platform='schwab', account=acct_key, fetcher=fetcher)
+
+
 def _handle_schwab_cycle(*, dry_run_only_override: bool | None=None, response_body: str='OK'):
     if dry_run_only_override is None and (not getattr(entry().RUNTIME_SETTINGS, 'runtime_target_enabled', True)):
         from charles_schwab_platform.notifications import unified
@@ -105,14 +115,7 @@ def _handle_schwab_cycle(*, dry_run_only_override: bool | None=None, response_bo
             except Exception:
                 print('unified_notification_failed reason=non_execution_report_unconfirmed coverage=unknown', flush=True)
         return ('Runtime Target Disabled', 200)
-    control_decision = None
-    if dry_run_only_override is not True:
-        from charles_schwab_platform.application.runtime_control_client import fetch_runtime_control_config
-        rt = getattr(getattr(entry(), 'RUNTIME_SETTINGS', None), 'runtime_target', None)
-        acct_key = getattr(rt, 'account_scope', None) or getattr(entry(), 'SERVICE_NAME', None) or 'live'
-        control_decision = fetch_runtime_control_config(platform='schwab', account=str(acct_key))
-        if control_decision.configured and not control_decision.trading_enabled:
-            dry_run_only_override = True
+    dry_run_only_override, control_decision = _apply_runtime_control_gate(dry_run_only_override)
     composer = entry().build_composer(dry_run_only_override=dry_run_only_override)
     reporting_adapters = composer.build_reporting_adapters()
     log_context = reporting_adapters.build_log_context()
