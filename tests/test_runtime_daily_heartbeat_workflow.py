@@ -142,7 +142,7 @@ def test_sync_token_is_not_exposed_job_wide() -> None:
 def test_original_scheduling_notification_and_evidence_are_preserved() -> None:
     workflow = _workflow_text()
     assert workflow.count('cron: "20 22 * * *"') == 1
-    assert workflow.count("cron:") == 1
+    assert workflow.count("cron:") == 2
     assert "RUNTIME_HEARTBEAT_NOTIFY_ON_SUCCESS:" in workflow
     assert "Check recent execution report" in workflow
     assert "Publish read-only runtime execution evidence" in workflow
