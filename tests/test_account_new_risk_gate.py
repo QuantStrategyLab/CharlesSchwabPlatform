@@ -1635,12 +1635,19 @@ class Fuse2ReadbackSchwabTests(unittest.TestCase):
             "ACCOUNT_ALIAS": "",
             "RUNTIME_CONTROL_ACCOUNT_KEY": "live-syn02",
         }
-        with patch.dict(os.environ, env, clear=False):
+        with (
+            patch.dict(os.environ, env, clear=False),
+            patch(
+                "charles_schwab_platform.notifications.unified.attention_run_context",
+                return_value={},
+            ),
+        ):
             counts = gate.maybe_publish_attention_for_admission(
                 halt_admission,
                 portfolio=halt_portfolio,
                 snapshot=gate.build_snapshot_from_portfolio(halt_portfolio),
                 occurred_at="2026-12-08T20:45:00+00:00",
+                run_url="https://console.example.com/runs/syn-02",
                 telegram_sender=lambda *, text, **_kw: sent_texts.append(text) or True,
                 log_message=lambda *_a, **_k: None,
             )
@@ -1649,19 +1656,23 @@ class Fuse2ReadbackSchwabTests(unittest.TestCase):
         body = sent_texts[0]
         self.assertIn("••02", body)
         self.assertIn("2026-12-09 04:45:00 SGT", body)
+        self.assertIn("https://console.example.com/runs/syn-02", body)
         self.assertNotIn("账户未知", body)
         self.assertNotIn("运行时间：未知", body)
         self.assertNotIn("调用方未提供具体原因码", body)
         self.assertIn("PRODUCTION_DRIFT_CRITICAL", body)
 
-        # attention_run_context() non-null occurred_at takes precedence over explicit occurred_at
+        # attention_run_context() non-null occurred_at and run_url take precedence over explicit values
         gate.reset_attention_sent_keys_for_tests()
         override_texts: list[str] = []
         with (
             patch.dict(os.environ, env, clear=False),
             patch(
                 "charles_schwab_platform.notifications.unified.attention_run_context",
-                return_value={"occurred_at": "2026-12-08T21:00:00+00:00"},
+                return_value={
+                    "occurred_at": "2026-12-08T21:00:00+00:00",
+                    "run_url": "https://console.example.com/runs/ctx-02",
+                },
             ),
         ):
             override_counts = gate.maybe_publish_attention_for_admission(
@@ -1669,11 +1680,13 @@ class Fuse2ReadbackSchwabTests(unittest.TestCase):
                 portfolio=halt_portfolio,
                 snapshot=gate.build_snapshot_from_portfolio(halt_portfolio),
                 occurred_at="2026-12-08T20:45:00+00:00",
+                run_url="https://console.example.com/runs/syn-02",
                 telegram_sender=lambda *, text, **_kw: override_texts.append(text) or True,
                 log_message=lambda *_a, **_k: None,
             )
         self.assertEqual(override_counts.get("sent"), 1)
         self.assertIn("2026-12-09 05:00:00 SGT", override_texts[0])
+        self.assertIn("https://console.example.com/runs/ctx-02", override_texts[0])
 
         # Dry-run suppresses routine ACTION pages while still paging HALT emergencies
         gate.reset_attention_sent_keys_for_tests()
@@ -1762,9 +1775,14 @@ class Fuse2ReadbackSchwabTests(unittest.TestCase):
                     publish_order_issue=lambda _message: None,
                     dry_run_only=flag,
                 )
+        from datetime import datetime
+
         self.assertEqual(len(called), 2)
         self.assertIs(called[0]["dry_run_only"], True)
         self.assertIs(called[1]["dry_run_only"], False)
         for call_kw in called:
-            self.assertIsInstance(call_kw.get("occurred_at"), str)
-            self.assertIn("T", str(call_kw["occurred_at"]))
+            raw_ts = call_kw.get("occurred_at")
+            self.assertIsInstance(raw_ts, str)
+            parsed = datetime.fromisoformat(str(raw_ts))
+            self.assertIsNotNone(parsed.tzinfo)
+            self.assertEqual(parsed.utcoffset().total_seconds(), 0)
