@@ -114,7 +114,11 @@ def publish_attention_telegram_transition(**kwargs):
     sender = kwargs.get("telegram_sender") or attention_notify._default_telegram_sender
     from .unified import attention_run_context
     run_context = attention_run_context()
-    text = render_attention(daily_loss_context=daily_loss_context, **run_context, **{key: kwargs[key] for key in (
+    context_kwargs = {
+        **{key: kwargs[key] for key in ("occurred_at", "run_url") if kwargs.get(key) is not None},
+        **{key: value for key, value in (run_context or {}).items() if value is not None},
+    }
+    text = render_attention(daily_loss_context=daily_loss_context, **context_kwargs, **{key: kwargs[key] for key in (
         "decision", "platform", "account_alias", "strategy_profile", "guard_reason_codes", "locale",
     ) if key in kwargs})
 
