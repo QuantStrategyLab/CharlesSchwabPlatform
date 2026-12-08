@@ -23,6 +23,8 @@ on:
           - "false"
   schedule:
     - cron: "20 22 * * *"
+    # Backup daily run (12:20 CST) in case GitHub Actions delays or drops the 22:20 UTC schedule.
+    - cron: "20 4 * * *"
 
 env:
   GCP_PROJECT_ID: charlesschwabquant
