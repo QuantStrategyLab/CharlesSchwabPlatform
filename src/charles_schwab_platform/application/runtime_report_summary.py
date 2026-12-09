@@ -110,3 +110,67 @@ def execution_report_status(summary: Mapping) -> str:
                "broker_acknowledged", "pending", "partially_filled", "pending_reconciliation",
                "dry_run", "dry_run_completed"}
     return "ok" if status in healthy else "error"
+
+
+_CLEAN_PAUSED_EXECUTION_STATUSES = frozenset({
+    "",
+    "blocked",
+    "no_action",
+    "no_op",
+    "dry_run",
+    "dry_run_completed",
+})
+
+
+def is_clean_control_paused_cycle(
+    report: Mapping[str, object] | None,
+    execution_summary: Mapping[str, object] | None,
+    control_decision: object | None = None,
+) -> bool:
+    """Return True only when an explicit Console pause produced a clean dry-run cycle."""
+    from quant_platform_kit.common.runtime_control_client import is_control_plane_paused_report
+
+    if not isinstance(report, Mapping) or not isinstance(execution_summary, Mapping):
+        return False
+    if not is_control_plane_paused_report(report):
+        return False
+    if control_decision is not None and not (
+        getattr(control_decision, "ok", False) is True
+        and getattr(control_decision, "found", False) is True
+        and getattr(control_decision, "trading_enabled", True) is False
+        and getattr(control_decision, "reason", None) == "control_plane_paused"
+    ):
+        return False
+    if report.get("errors"):
+        return False
+    error_summary = report.get("error_summary")
+    if isinstance(error_summary, Mapping) and error_summary.get("errors"):
+        return False
+    if any(
+        execution_summary.get(key)
+        for key in (
+            "orders_submitted_count",
+            "orders_pending_count",
+            "broker_submission_done",
+            "error",
+            "errors",
+            "auth_expired",
+            "outcome_unknown",
+            "submission_halted",
+            "reconciliation_required",
+        )
+    ):
+        return False
+    exec_status = str(execution_summary.get("execution_status") or "").strip().lower()
+    return exec_status in _CLEAN_PAUSED_EXECUTION_STATUSES
+
+
+def resolve_cycle_report_status(
+    report: Mapping[str, object] | None,
+    execution_summary: Mapping[str, object],
+    control_decision: object | None = None,
+) -> str:
+    """Resolve outer runtime_report.v1 status with fail-closed paused-dry-run handling."""
+    if is_clean_control_paused_cycle(report, execution_summary, control_decision=control_decision):
+        return "ok"
+    return execution_report_status(execution_summary)

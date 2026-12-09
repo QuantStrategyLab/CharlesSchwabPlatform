@@ -1786,3 +1786,61 @@ class Fuse2ReadbackSchwabTests(unittest.TestCase):
             parsed = datetime.fromisoformat(str(raw_ts))
             self.assertIsNotNone(parsed.tzinfo)
             self.assertEqual(parsed.utcoffset().total_seconds(), 0)
+
+    def test_attention_alias_truncation_halt_dry_run_and_none_execution(self) -> None:
+        from charles_schwab_platform.application.account_new_risk_gate_support import (
+            _resolve_attention_account_alias,
+            maybe_publish_attention_for_admission,
+        )
+        from quant_platform_kit.risk.account_new_risk_gate import NewRiskAdmissionResult
+
+        # Account identifier/hash must be truncated to at most 8 chars.
+        with patch.dict(os.environ, {"SCHWAB_ACCOUNT_HASH": "0123456789ABCDEF"}, clear=False):
+            alias = _resolve_attention_account_alias({"account_hash": "0123456789ABCDEF"}, None)
+        self.assertEqual(alias, "89ABCDEF")
+        self.assertLessEqual(len(alias), 8)
+
+        # Dry-run non-HALT ACTION is suppressed while HALT is ALWAYS published (and execution=None never raises).
+        reset_attention_sent_keys_for_tests()
+        action_sent = []
+        action_res = maybe_publish_attention_for_admission(
+            NewRiskAdmissionResult(NewRiskDisposition.NEW_RISK_PROHIBITED, ("DAILY_LOSS_LIMIT_EXCEEDED",)),
+            portfolio={"strategy_profile": "soxl_soxx_trend_income"},
+            execution=None,
+            dry_run_only=True,
+            telegram_sender=lambda **kw: action_sent.append(kw) or True,
+            log_message=lambda *_a, **_kw: None,
+        )
+        self.assertEqual(action_res["sent"], 0)
+        self.assertEqual(action_sent, [])
+
+        halt_cases = [
+            (
+                NewRiskAdmissionResult(NewRiskDisposition.NEW_RISK_PROHIBITED, ("PRODUCTION_DRIFT_CRITICAL",)),
+                {"production_drift_status": "critical"},
+            ),
+            (
+                NewRiskAdmissionResult(NewRiskDisposition.NEW_RISK_PROHIBITED, ("CIRCUIT_BREAKER_OPEN",)),
+                {"observation_status": "COMPLETE"},
+            ),
+            (
+                NewRiskAdmissionResult(NewRiskDisposition.NEW_RISK_PROHIBITED, ("RECONCILIATION_NOT_VERIFIED",)),
+                {"observation_status": "COMPLETE"},
+            ),
+        ]
+        for admission, snap in halt_cases:
+            reset_attention_sent_keys_for_tests()
+            sent = []
+            result = maybe_publish_attention_for_admission(
+                admission,
+                portfolio={
+                    "strategy_profile": "soxl_soxx_trend_income",
+                    "account_new_risk_snapshot": snap,
+                },
+                execution=None,
+                dry_run_only=True,
+                telegram_sender=lambda **kw: sent.append(kw) or True,
+                log_message=lambda *_a, **_kw: None,
+            )
+            self.assertEqual(result["sent"], 1, f"HALT dry-run suppressed for {admission.reason_codes}")
+            self.assertEqual(len(sent), 1)

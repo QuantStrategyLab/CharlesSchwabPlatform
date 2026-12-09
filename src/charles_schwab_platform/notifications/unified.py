@@ -642,7 +642,8 @@ def _project_runs(reports, *, archived_risk_blocks=None, **kwargs):
                 )):
                     raise ValueError("candidate_plugin_observations_invalid")
                 row["routine_observation_counts"] = dict(observations)
-            events = (report.get("summary") or {}).get("notification_events") or []
+            paused_not_run = row.get("actually_ran") is False and row.get("reason_code") == "paused"
+            events = [] if paused_not_run else ((report.get("summary") or {}).get("notification_events") or [])
             if not isinstance(events, list):
                 raise ValueError("notification_event_identity_unknown")
             row["notification_events"] = copy.deepcopy(events)
@@ -652,7 +653,7 @@ def _project_runs(reports, *, archived_risk_blocks=None, **kwargs):
             # The archive's outer success describes report completion, not the
             # inner execution outcome. Only change this notification copy.
             summary = report.get("summary") or {}
-            statuses = {str(value).strip().lower() for value in
+            statuses = set() if paused_not_run else {str(value).strip().lower() for value in
                         (summary.get("execution_status"), report.get("execution_status")) if value}
             if len(statuses) > 1:
                 row.update(status="alert", execution_status="execution_unknown",
@@ -802,7 +803,8 @@ def persist_projected_candidate(payload, *, env=None, store=None, archived_risk_
     for row in [*((previous or {}).get("runs") or []), *rows]:
         executed = row.get("actually_ran") is True and row.get("cycle_count") == 1 if isinstance(row, dict) else False
         not_run = (isinstance(row, dict) and row.get("actually_ran") is False and row.get("cycle_count") == 0
-                   and row.get("execution_status") == "not_run" and row.get("reason_code") in {"runtime_execution_not_admitted", "market_closed"}
+                   and row.get("execution_status") == "not_run"
+                   and row.get("reason_code") in {"runtime_execution_not_admitted", "market_closed", "paused"}
                    and row.get("order_count") is None and row.get("fill_count") is None)
         idle = (isinstance(row, dict) and row.get("actually_ran") is False and row.get("scheduled_idle") is True
                 and row.get("reason_code") == "not_due" and row.get("cycle_count") == 0
