@@ -397,9 +397,13 @@ def test_handle_schwab_cycle_control_plane_paused_early_exits_and_passes_heartbe
 @pytest.mark.parametrize(
     ("override", "decision_kwargs"),
     [
-        (True, None),  # /dry-run drill must still execute strategy
-        (None, {"ok": False, "found": False, "reason": "control_plane_unreachable"}),
-        (None, {"ok": True, "found": False, "reason": "account_not_found_in_control_plane"}),
+        # Explicit /dry-run drill must still execute strategy even when Console confirms control_plane_paused
+        (True, {"ok": True, "found": True, "trading_enabled": False, "observation_role": "paused", "reason": "control_plane_paused"}),
+        (None, {"ok": False, "found": False, "trading_enabled": False, "observation_role": "paused", "reason": "control_plane_unreachable"}),
+        (None, {"ok": True, "found": False, "trading_enabled": False, "observation_role": "paused", "reason": "account_not_found_in_control_plane"}),
+        (None, {"ok": True, "found": True, "trading_enabled": True, "observation_role": "paused", "reason": "control_plane_paused"}),
+        (None, {"ok": True, "found": True, "trading_enabled": False, "observation_role": "active", "reason": "control_plane_paused"}),
+        (None, {"ok": True, "found": True, "trading_enabled": False, "observation_role": "paused", "reason": "paused"}),
     ],
 )
 def test_handle_schwab_cycle_does_not_early_exit_on_drill_or_control_errors(monkeypatch, override, decision_kwargs):
@@ -410,9 +414,9 @@ def test_handle_schwab_cycle_does_not_early_exit_on_drill_or_control_errors(monk
         x for x in ast.parse(source.read_text()).body
         if isinstance(x, ast.FunctionDef) and x.name == "_handle_schwab_cycle"
     )
-    decision = None if decision_kwargs is None else RuntimeControlDecision(
-        configured=True, observation_role="paused", execution_mode="paused",
-        strategy_profile="core", trading_enabled=False, risk_tier=None, revision=1,
+    decision = RuntimeControlDecision(
+        configured=True, execution_mode="paused",
+        strategy_profile="core", risk_tier=None, revision=1,
         **decision_kwargs,
     )
     strategy_called = []
@@ -460,3 +464,61 @@ def test_handle_schwab_cycle_does_not_early_exit_on_drill_or_control_errors(monk
     _body, code = namespace["_handle_schwab_cycle"](dry_run_only_override=override)
     assert code == 200
     assert strategy_called == [True]
+
+
+def test_real_paused_report_requires_digest_coverage_and_persists_canonical_candidate(candidate_store, monkeypatch):
+    from charles_schwab_platform import notifications_runtime
+    from charles_schwab_platform.application.runtime_control_client import RuntimeControlDecision
+    from charles_schwab_platform.application.runtime_report_summary import build_control_plane_paused_summary
+
+    objects, _, _, base = candidate_store
+    env = {
+        **base,
+        "RUNTIME_TARGET_ENABLED": "true",
+        "SCHWAB_UNIFIED_NOTIFICATION_ENABLED": "true",
+        "RUNTIME_TARGET_JSON": json.dumps(TARGET),
+        "DIGEST_OPAQUE_ACCOUNT_UID": "opaque-test",
+        "DIGEST_TARGET_ID": "target-test",
+        "DIGEST_STORE_TARGET": "primary-live",
+    }
+    decision = RuntimeControlDecision(
+        configured=True, ok=True, found=True,
+        observation_role="paused", execution_mode="paused",
+        strategy_profile="core", trading_enabled=False,
+        risk_tier=None, revision=1, reason="control_plane_paused",
+    )
+    rep = {
+        "schema_version": "runtime_report.v1",
+        "platform": "schwab",
+        "strategy_profile": "core",
+        "service_name": "test-service",
+        "runtime_target": deepcopy(TARGET),
+        "dry_run": True,
+        "run_id": "real-paused-coverage-run",
+        "started_at": NOW.isoformat(),
+        "finished_at": (NOW + timedelta(seconds=1)).isoformat(),
+        "status": "ok",
+        "errors": [],
+        "summary": build_control_plane_paused_summary(),
+        "diagnostics": {"runtime_control": decision.to_diagnostics(), "skip_reason": "control_plane_paused"},
+    }
+    # Real _report_requires_digest_coverage returns True for clean paused report and False on error/unpaused
+    assert notifications_runtime._report_requires_digest_coverage(rep) is True
+    assert notifications_runtime._report_requires_digest_coverage({**rep, "status": "error"}) is False
+    assert notifications_runtime._report_requires_digest_coverage({**rep, "diagnostics": {}}) is False
+    # Real persist_completed_report writes canonical paused candidate to store
+    class _FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW + timedelta(seconds=5)
+
+    monkeypatch.setattr(unified, "datetime", _FixedDateTime)
+    store = unified.GCSNotificationStore(env, client=object())
+    assert unified.persist_completed_report(rep, env=env, store=store) is True
+    saved = next(json.loads(body) for _, body in objects.values())
+    assert len(saved["runs"]) == 1
+    assert saved["runs"][0]["actually_ran"] is False
+    assert saved["runs"][0]["status"] == "ok"
+    assert saved["runs"][0]["execution_status"] == "not_run"
+    assert saved["runs"][0]["reason_code"] == "paused"
+    assert saved["runs"][0]["notification_events"] == []

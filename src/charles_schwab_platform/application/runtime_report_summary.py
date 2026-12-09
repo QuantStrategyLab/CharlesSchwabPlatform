@@ -124,14 +124,16 @@ _CLEAN_PAUSED_EXECUTION_STATUSES = frozenset({
 
 def is_explicit_control_plane_pause(control_decision: object | None) -> bool:
     """Return True only when Console explicitly confirmed account is paused."""
+    from charles_schwab_platform.application.runtime_control_client import RuntimeControlDecision
+
     return (
-        control_decision is not None
-        and getattr(control_decision, "configured", False) is True
-        and getattr(control_decision, "ok", False) is True
-        and getattr(control_decision, "found", False) is True
-        and getattr(control_decision, "trading_enabled", True) is False
-        and str(getattr(control_decision, "observation_role", "") or "").strip().lower() == "paused"
-        and str(getattr(control_decision, "reason", "") or "").strip() == "control_plane_paused"
+        isinstance(control_decision, RuntimeControlDecision)
+        and control_decision.configured is True
+        and control_decision.ok is True
+        and control_decision.found is True
+        and control_decision.trading_enabled is False
+        and str(control_decision.observation_role or "").strip().lower() == "paused"
+        and str(control_decision.reason or "").strip() == "control_plane_paused"
     )
 
 
