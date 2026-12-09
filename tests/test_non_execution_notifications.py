@@ -246,9 +246,13 @@ def test_resolve_cycle_report_status_clean_pause_and_fail_closed_guards():
 def test_handle_schwab_cycle_route_finalizes_clean_pause_and_fails_closed(
     monkeypatch, is_paused, summary_extra, expected_status
 ):
-    from charles_schwab_platform import http_routes
     from charles_schwab_platform.application.runtime_control_client import RuntimeControlDecision
 
+    source = Path(__file__).resolve().parents[1] / "src" / "charles_schwab_platform" / "http_routes.py"
+    node = next(
+        x for x in ast.parse(source.read_text()).body
+        if isinstance(x, ast.FunctionDef) and x.name == "_handle_schwab_cycle"
+    )
     finalized = []
     decision = RuntimeControlDecision(
         configured=True, ok=True, found=True,
@@ -291,10 +295,13 @@ def test_handle_schwab_cycle_route_finalizes_clean_pause_and_fails_closed(
         persist_execution_report=lambda *_a, **_kw: "synthetic-report-path",
         _report_requires_digest_coverage=lambda *_a, **_kw: False,
     )
-    monkeypatch.setattr(http_routes, "entry", lambda: fake_entry)
-    monkeypatch.setattr(http_routes, "_apply_runtime_control_gate", lambda *_a, **_kw: (True if is_paused else None, decision))
-    monkeypatch.setattr(http_routes, "_schwab_force_run_env", lambda: True)
     monkeypatch.setattr(unified, "persist_completed_report", lambda *_a, **_kw: True)
-    body, code = http_routes._handle_schwab_cycle()
+    namespace = {
+        "entry": lambda: fake_entry,
+        "_apply_runtime_control_gate": lambda *_a, **_kw: (True if is_paused else None, decision),
+        "os": __import__("os"),
+    }
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"), namespace)
+    body, code = namespace["_handle_schwab_cycle"]()
     assert (body, code) == ("OK", 200)
     assert finalized == [expected_status]
