@@ -213,9 +213,22 @@ def _build_target_plan(
     per_service_mode: bool,
     platform_config: dict,
 ) -> dict[str, object]:
-    service_name = _first_non_empty(
-        target_field(target, "service", "service_name", "cloud_run_service"),
-        target_field(defaults, "service", "service_name", "cloud_run_service"),
+    target_service = _first_non_empty(
+        _entry_field(target, "service"),
+        _entry_field(target, "service_name"),
+        _entry_field(target, "cloud_run_service"),
+    )
+    target_declares_service = any(
+        key in source
+        for source in (target, _coerce_mapping(target.get("env") or {}))
+        for key in ("service", "service_name", "cloud_run_service")
+    )
+    service_name = target_service or (
+        None
+        if target_declares_service
+        else _first_non_empty(
+            target_field(defaults, "service", "service_name", "cloud_run_service"),
+        )
     )
     runtime_target = _resolve_runtime_target(target, defaults, env, per_service_mode)
     if not service_name:
