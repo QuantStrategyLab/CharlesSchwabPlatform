@@ -199,6 +199,18 @@ def test_resolve_cycle_report_status_clean_pause_and_fail_closed_guards():
     base_summary = {"execution_status": "blocked", "orders_submitted_count": 0, "orders_pending_count": 0}
     assert resolve_cycle_report_status(base_report, base_summary, control_decision=paused_decision) == "ok"
 
+    snapshot_decision = RuntimeControlDecision(
+        configured=True, ok=True, found=True, observation_role="snapshot_only",
+        execution_mode="snapshot_only", strategy_profile="core", trading_enabled=False,
+        risk_tier=None, revision=1, reason="control_plane_snapshot_only",
+    )
+    snapshot_report = deepcopy(base_report)
+    snapshot_report["diagnostics"]["runtime_control"].update(
+        observation_role="snapshot_only", execution_mode="snapshot_only",
+        reason="control_plane_snapshot_only",
+    )
+    assert resolve_cycle_report_status(snapshot_report, base_summary, control_decision=snapshot_decision) == "ok"
+
     # Fail-closed mutations must keep outer status='error' for blocked/error summaries
     fail_cases = [
         ({**deepcopy(base_report), "dry_run": False}, base_summary, paused_decision),
@@ -307,20 +319,11 @@ def test_handle_schwab_cycle_route_finalizes_clean_pause_and_fails_closed(
     assert finalized == [expected_status]
 
 
-def test_handle_schwab_cycle_control_plane_paused_early_exits_and_passes_heartbeat(monkeypatch):
-    from charles_schwab_platform.application.runtime_control_client import RuntimeControlDecision
-    from scripts import execution_report_heartbeat as heartbeat
-
+def _exercise_explicit_pause_early_exit(monkeypatch, decision, *, run_id):
     source = Path(__file__).resolve().parents[1] / "src" / "charles_schwab_platform" / "http_routes.py"
     node = next(
         x for x in ast.parse(source.read_text()).body
         if isinstance(x, ast.FunctionDef) and x.name == "_handle_schwab_cycle"
-    )
-    decision = RuntimeControlDecision(
-        configured=True, ok=True, found=True,
-        observation_role="paused", execution_mode="paused",
-        strategy_profile="core", trading_enabled=False,
-        risk_tier=None, revision=1, reason="control_plane_paused",
     )
     report_obj = {
         "schema_version": "runtime_report.v1",
@@ -329,7 +332,7 @@ def test_handle_schwab_cycle_control_plane_paused_early_exits_and_passes_heartbe
         "service_name": "test-service",
         "runtime_target": deepcopy(TARGET),
         "dry_run": True,
-        "run_id": "schwab-paused-early-exit",
+        "run_id": run_id,
         "started_at": NOW.isoformat(),
         "finished_at": (NOW + timedelta(seconds=1)).isoformat(),
         "errors": [],
@@ -342,7 +345,7 @@ def test_handle_schwab_cycle_control_plane_paused_early_exits_and_passes_heartbe
     reporting = SimpleNamespace(build_log_context=lambda: object())
     composer = SimpleNamespace(
         build_reporting_adapters=lambda: reporting,
-        build_client=lambda: pytest.fail("paused early exit must not build Schwab client"),
+        build_client=lambda: pytest.fail("explicit pause early exit must not build Schwab client"),
     )
     fake_entry = SimpleNamespace(
         RUNTIME_SETTINGS=SimpleNamespace(runtime_target_enabled=True, runtime_target=None),
@@ -351,10 +354,10 @@ def test_handle_schwab_cycle_control_plane_paused_early_exits_and_passes_heartbe
         build_composer=lambda **_kw: composer,
         build_execution_report=lambda _ctx, dry_run_only_override=None: report_obj,
         signal_provenance=SimpleNamespace(reset=lambda: None, snapshot=lambda: None),
-        load_strategy_plugin_signals=lambda *_a, **_kw: pytest.fail("paused early exit must not load plugins"),
+        load_strategy_plugin_signals=lambda *_a, **_kw: pytest.fail("explicit pause early exit must not load plugins"),
         attach_strategy_plugin_report=lambda *_a, **_kw: None,
         log_runtime_event=lambda *_a, **_kw: None,
-        run_strategy_core=lambda *_a, **_kw: pytest.fail("paused early exit must not run strategy"),
+        run_strategy_core=lambda *_a, **_kw: pytest.fail("explicit pause early exit must not run strategy"),
         _runtime_revision_diagnostics=lambda **kw: dict(kw),
         finalize_runtime_report=lambda rep, **kw: rep.update(
             status=kw["status"],
@@ -375,6 +378,22 @@ def test_handle_schwab_cycle_control_plane_paused_early_exits_and_passes_heartbe
     }
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"), namespace)
     body, code = namespace["_handle_schwab_cycle"]()
+    return body, code, persisted, candidates, coverage_alerts
+
+
+def test_handle_schwab_cycle_control_plane_paused_early_exits_and_passes_heartbeat(monkeypatch):
+    from charles_schwab_platform.application.runtime_control_client import RuntimeControlDecision
+    from scripts import execution_report_heartbeat as heartbeat
+
+    decision = RuntimeControlDecision(
+        configured=True, ok=True, found=True,
+        observation_role="paused", execution_mode="paused",
+        strategy_profile="core", trading_enabled=False,
+        risk_tier=None, revision=1, reason="control_plane_paused",
+    )
+    body, code, persisted, candidates, coverage_alerts = _exercise_explicit_pause_early_exit(
+        monkeypatch, decision, run_id="schwab-paused-early-exit",
+    )
     assert (body, code) == ("Control Plane Paused", 200)
     assert coverage_alerts == []
     assert len(persisted) == 1 and len(candidates) == 1
@@ -390,6 +409,42 @@ def test_handle_schwab_cycle_control_plane_paused_early_exits_and_passes_heartbe
     assert projected["reason_code"] == "paused"
     assert projected["notification_events"] == []
     # Heartbeat accepts and quiets the paused report without alerts
+    assert heartbeat._is_accepted_report(rep)[0] is True
+    assert heartbeat._is_quiet_report(rep, now=NOW + timedelta(minutes=1)) is True
+
+
+def test_handle_schwab_cycle_snapshot_only_early_exits_and_passes_heartbeat(monkeypatch):
+    from charles_schwab_platform.application.runtime_control_client import (
+        RuntimeControlDecision,
+        is_explicit_control_plane_pause,
+    )
+    from scripts import execution_report_heartbeat as heartbeat
+
+    decision = RuntimeControlDecision(
+        configured=True, ok=True, found=True,
+        observation_role="snapshot_only", execution_mode="snapshot_only",
+        strategy_profile="core", trading_enabled=False,
+        risk_tier=None, revision=1, reason="control_plane_snapshot_only",
+    )
+    assert is_explicit_control_plane_pause(decision) is True
+    body, code, persisted, candidates, coverage_alerts = _exercise_explicit_pause_early_exit(
+        monkeypatch, decision, run_id="schwab-snapshot-only-early-exit",
+    )
+    assert (body, code) == ("Control Plane Paused", 200)
+    assert coverage_alerts == []
+    assert len(persisted) == 1 and len(candidates) == 1
+    rep = persisted[0]
+    assert rep["status"] == "ok"
+    assert rep["summary"]["execution_status"] == "no_op"
+    assert rep["diagnostics"]["runtime_control"]["observation_role"] == "snapshot_only"
+    # Projection folds explicit snapshot-only into the canonical paused row
+    projected = project(rep)["runs"][0]
+    assert projected["actually_ran"] is False
+    assert projected["status"] == "ok"
+    assert projected["execution_status"] == "not_run"
+    assert projected["reason_code"] == "paused"
+    assert projected["notification_events"] == []
+    # Heartbeat accepts and quiets the snapshot-only report without alerts
     assert heartbeat._is_accepted_report(rep)[0] is True
     assert heartbeat._is_quiet_report(rep, now=NOW + timedelta(minutes=1)) is True
 
@@ -466,7 +521,16 @@ def test_handle_schwab_cycle_does_not_early_exit_on_drill_or_control_errors(monk
     assert strategy_called == [True]
 
 
-def test_real_paused_report_requires_digest_coverage_and_persists_canonical_candidate(candidate_store, monkeypatch):
+@pytest.mark.parametrize(
+    ("observation_role", "reason"),
+    [
+        ("paused", "control_plane_paused"),
+        ("snapshot_only", "control_plane_snapshot_only"),
+    ],
+)
+def test_real_explicit_pause_report_requires_digest_coverage_and_persists_canonical_candidate(
+    candidate_store, monkeypatch, observation_role, reason,
+):
     from charles_schwab_platform import notifications_runtime
     from charles_schwab_platform.application.runtime_control_client import RuntimeControlDecision
     from charles_schwab_platform.application.runtime_report_summary import build_control_plane_paused_summary
@@ -483,9 +547,9 @@ def test_real_paused_report_requires_digest_coverage_and_persists_canonical_cand
     }
     decision = RuntimeControlDecision(
         configured=True, ok=True, found=True,
-        observation_role="paused", execution_mode="paused",
+        observation_role=observation_role, execution_mode=observation_role,
         strategy_profile="core", trading_enabled=False,
-        risk_tier=None, revision=1, reason="control_plane_paused",
+        risk_tier=None, revision=1, reason=reason,
     )
     rep = {
         "schema_version": "runtime_report.v1",
@@ -494,19 +558,20 @@ def test_real_paused_report_requires_digest_coverage_and_persists_canonical_cand
         "service_name": "test-service",
         "runtime_target": deepcopy(TARGET),
         "dry_run": True,
-        "run_id": "real-paused-coverage-run",
+        "run_id": f"real-{observation_role}-coverage-run",
         "started_at": NOW.isoformat(),
         "finished_at": (NOW + timedelta(seconds=1)).isoformat(),
         "status": "ok",
         "errors": [],
         "summary": build_control_plane_paused_summary(),
-        "diagnostics": {"runtime_control": decision.to_diagnostics(), "skip_reason": "control_plane_paused"},
+        "diagnostics": {"runtime_control": decision.to_diagnostics(), "skip_reason": reason},
     }
-    # Real _report_requires_digest_coverage returns True for clean paused report and False on error/unpaused
+    # Real _report_requires_digest_coverage returns True for a clean explicit pause
+    # and False on error/unpaused evidence.
     assert notifications_runtime._report_requires_digest_coverage(rep) is True
     assert notifications_runtime._report_requires_digest_coverage({**rep, "status": "error"}) is False
     assert notifications_runtime._report_requires_digest_coverage({**rep, "diagnostics": {}}) is False
-    # Real persist_completed_report writes canonical paused candidate to store
+    # Real persist_completed_report writes the canonical paused candidate to store.
     class _FixedDateTime(datetime):
         @classmethod
         def now(cls, tz=None):

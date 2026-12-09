@@ -4,6 +4,10 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 
 from charles_schwab_platform.application.account_new_risk_gate_support import copy_fuse_telemetry
+from charles_schwab_platform.application.runtime_control_client import (
+    is_control_plane_paused_report,
+    is_explicit_control_plane_pause,
+)
 from charles_schwab_platform.notifications.block_reason import clean_block_reason
 
 
@@ -122,21 +126,6 @@ _CLEAN_PAUSED_EXECUTION_STATUSES = frozenset({
 })
 
 
-def is_explicit_control_plane_pause(control_decision: object | None) -> bool:
-    """Return True only when Console explicitly confirmed account is paused."""
-    from charles_schwab_platform.application.runtime_control_client import RuntimeControlDecision
-
-    return (
-        isinstance(control_decision, RuntimeControlDecision)
-        and control_decision.configured is True
-        and control_decision.ok is True
-        and control_decision.found is True
-        and control_decision.trading_enabled is False
-        and str(control_decision.observation_role or "").strip().lower() == "paused"
-        and str(control_decision.reason or "").strip() == "control_plane_paused"
-    )
-
-
 def build_control_plane_paused_summary() -> dict[str, object]:
     """Build canonical no-op execution summary for an explicit Console pause."""
     return {
@@ -165,18 +154,11 @@ def is_clean_control_paused_cycle(
     control_decision: object | None = None,
 ) -> bool:
     """Return True only when an explicit Console pause produced a clean dry-run cycle."""
-    from quant_platform_kit.common.runtime_control_client import is_control_plane_paused_report
-
     if not isinstance(report, Mapping) or not isinstance(execution_summary, Mapping):
         return False
     if not is_control_plane_paused_report(report):
         return False
-    if control_decision is not None and not (
-        getattr(control_decision, "ok", False) is True
-        and getattr(control_decision, "found", False) is True
-        and getattr(control_decision, "trading_enabled", True) is False
-        and getattr(control_decision, "reason", None) == "control_plane_paused"
-    ):
+    if control_decision is not None and not is_explicit_control_plane_pause(control_decision):
         return False
     if report.get("errors"):
         return False

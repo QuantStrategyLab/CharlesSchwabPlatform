@@ -136,9 +136,12 @@ def test_notification_snapshots_match_recorded_source_hashes():
         assert hashlib.sha256((SNAPSHOT / name).read_bytes()).hexdigest() == metadata["sha256"]
     snapshot = Path(unified.__file__).parent / "digest_snapshot"
     provenance = json.loads((snapshot / "provenance.json").read_text())
-    assert provenance["source_commit"] == "2b04882058666ebc81d1650d93fa2105ec4ba3d8"
-    for name, metadata in provenance["files"].items():
-        assert hashlib.sha256((snapshot / name).read_bytes()).hexdigest() == metadata["sha256"]
+    assert provenance["source_commit"] == "0a5a47d1d746e4018f0c313f64459a22357ee26a"
+    assert provenance["files"] == {}
+    assert provenance["re_exports"] == {
+        "unified_contract.py": "quant_platform_kit.notifications.unified_contract",
+        "digest_routing.py": "quant_platform_kit.notifications.digest_routing",
+    }
 
 
 def test_observed_business_run_must_be_in_the_actual_export_before_heartbeat_deferral(producer):
