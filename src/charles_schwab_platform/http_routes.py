@@ -115,6 +115,7 @@ def _handle_schwab_cycle(*, dry_run_only_override: bool | None=None, response_bo
             except Exception:
                 print('unified_notification_failed reason=non_execution_report_unconfirmed coverage=unknown', flush=True)
         return ('Runtime Target Disabled', 200)
+    requested_dry_run_override = dry_run_only_override
     dry_run_only_override, control_decision = _apply_runtime_control_gate(dry_run_only_override)
     composer = entry().build_composer(dry_run_only_override=dry_run_only_override)
     reporting_adapters = composer.build_reporting_adapters()
@@ -123,10 +124,34 @@ def _handle_schwab_cycle(*, dry_run_only_override: bool | None=None, response_bo
     if control_decision is not None and control_decision.configured:
         report.setdefault('diagnostics', {})['runtime_control'] = control_decision.to_diagnostics()
     entry().signal_provenance.reset()
-    strategy_plugin_signals, strategy_plugin_error = entry().load_strategy_plugin_signals()
-    entry().attach_strategy_plugin_report(report, signals=strategy_plugin_signals, error=strategy_plugin_error)
+    from charles_schwab_platform.application.runtime_report_summary import (
+        build_control_plane_paused_summary,
+        is_explicit_control_plane_pause,
+    )
+    if requested_dry_run_override is None and is_explicit_control_plane_pause(control_decision):
+        strategy_plugin_signals, strategy_plugin_error = (), None
+    else:
+        strategy_plugin_signals, strategy_plugin_error = entry().load_strategy_plugin_signals()
+        entry().attach_strategy_plugin_report(report, signals=strategy_plugin_signals, error=strategy_plugin_error)
     execution_window = 'dry_run' if dry_run_only_override else 'execution'
     try:
+        if requested_dry_run_override is None and is_explicit_control_plane_pause(control_decision):
+            paused_summary = build_control_plane_paused_summary()
+            entry().finalize_runtime_report(
+                report,
+                status='ok',
+                summary=paused_summary,
+                diagnostics=entry()._runtime_revision_diagnostics(skip_reason='control_plane_paused'),
+            )
+            entry().log_runtime_event(
+                log_context,
+                'strategy_cycle_paused',
+                message='Strategy execution paused by Console control plane',
+                execution_window=execution_window,
+                execution_status='no_op',
+                no_op_reason='control_plane_paused',
+            )
+            return ('Control Plane Paused', 200)
         entry().log_runtime_event(log_context, 'strategy_cycle_received', message='Received strategy dry-run request' if dry_run_only_override else 'Received strategy execution request', execution_window=execution_window)
         client = composer.build_client()
         market_open, market_hours_error = entry()._schwab_market_open_now()

@@ -70,6 +70,9 @@ def _report_requires_digest_coverage(report) -> bool:
     summary = report.get('summary') or {}
     if (summary.get('notification_digest') or {}).get('routine') is True:
         return True
+    from quant_platform_kit.common.runtime_control_client import is_control_plane_paused_report
+    if is_control_plane_paused_report(report) and report.get('status') == 'ok':
+        return True
     return bool(summary.get('routine_observation_counts'))
 
 def _publish_runtime_failure_notification_legacy(*, detailed_text: str, compact_text: str, exc: Exception) -> bool:

@@ -122,6 +122,43 @@ _CLEAN_PAUSED_EXECUTION_STATUSES = frozenset({
 })
 
 
+def is_explicit_control_plane_pause(control_decision: object | None) -> bool:
+    """Return True only when Console explicitly confirmed account is paused."""
+    from charles_schwab_platform.application.runtime_control_client import RuntimeControlDecision
+
+    return (
+        isinstance(control_decision, RuntimeControlDecision)
+        and control_decision.configured is True
+        and control_decision.ok is True
+        and control_decision.found is True
+        and control_decision.trading_enabled is False
+        and str(control_decision.observation_role or "").strip().lower() == "paused"
+        and str(control_decision.reason or "").strip() == "control_plane_paused"
+    )
+
+
+def build_control_plane_paused_summary() -> dict[str, object]:
+    """Build canonical no-op execution summary for an explicit Console pause."""
+    return {
+        "result": "no_op",
+        "execution_status": "no_op",
+        "no_op_reason": "control_plane_paused",
+        "orders_submitted_count": 0,
+        "broker_submission_done": False,
+        "orders_pending_count": 0,
+        "order_events_count": 0,
+        "orders_previewed_count": 0,
+        "dry_run_order_preview_available": False,
+        "dry_run_preview": False,
+        "notes_count": 0,
+        "notification_digest": {
+            "schema_version": "qsl.notification_cycle.v1",
+            "dry_run": True,
+            "routine": False,
+        },
+    }
+
+
 def is_clean_control_paused_cycle(
     report: Mapping[str, object] | None,
     execution_summary: Mapping[str, object] | None,
