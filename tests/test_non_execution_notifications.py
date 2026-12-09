@@ -116,3 +116,71 @@ def test_actual_early_guard_persists_only_when_enabled_and_never_builds_client(m
     assert [kind for kind, _ in calls] == ([] if not enabled else ["archive"] if persist_fails else ["archive", "candidate"])
     if enabled:
         assert calls[0][1]["status"] == "skipped"
+
+
+def paused_report():
+    return dict(
+        schema_version="runtime_report.v1",
+        platform="schwab",
+        strategy_profile="core",
+        service_name="test-service",
+        runtime_target=deepcopy(TARGET),
+        dry_run=True,
+        run_id="paused-run",
+        started_at=NOW.isoformat(),
+        status="ok",
+        errors=[],
+        summary={
+            "execution_status": "blocked",
+            "no_op_reason": "rejected:runtime_risk_limits",
+            "notification_digest": {
+                "schema_version": "qsl.notification_cycle.v1",
+                "dry_run": True,
+                "routine": False,
+            },
+            "notification_events": [{"event_kind": "blocked_run"}],
+        },
+        diagnostics={
+            "runtime_control": {
+                "configured": True,
+                "ok": True,
+                "found": True,
+                "trading_enabled": False,
+                "observation_role": "paused",
+                "execution_mode": "paused",
+                "reason": "control_plane_paused",
+            }
+        },
+    )
+
+
+def test_control_plane_paused_projects_and_persists_canonical_paused_row(candidate_store):
+    objects, _, _, base = candidate_store
+    env = {**base, "DIGEST_STORE_TARGET": "primary-live"}
+    store = unified.GCSNotificationStore(env, client=object())
+    payload = project(paused_report())
+    row = payload["runs"][0]
+    assert row["actually_ran"] is False
+    assert row["cycle_count"] == 0
+    assert row["status"] == "ok"
+    assert row["execution_status"] == "not_run"
+    assert row["reason_code"] == "paused"
+    assert row["order_count"] is None and row["fill_count"] is None
+    assert row["notification_events"] == []
+    assert unified.persist_projected_candidate(payload, env=env, store=store)
+    saved = next(json.loads(body) for _, body in objects.values())
+    assert saved["runs"][0]["reason_code"] == "paused"
+    assert saved["runs"][0]["actually_ran"] is False
+
+
+@pytest.mark.parametrize("mutation", ["status_error", "missing_pause_reason", "live_digest"])
+def test_control_plane_paused_fail_closed_rejections(mutation):
+    report = paused_report()
+    if mutation == "status_error":
+        report["status"] = "error"
+    elif mutation == "missing_pause_reason":
+        report["diagnostics"]["runtime_control"]["reason"] = "control_plane_active"
+    else:
+        report["summary"]["notification_digest"]["dry_run"] = False
+    with pytest.raises(ValueError):
+        project(report)

@@ -834,23 +834,15 @@ def _resolve_attention_account_alias(
     execution: Mapping[str, Any] | None,
     plan: Mapping[str, Any] | None = None,
 ) -> str:
-    sources = (
+    from quant_platform_kit.risk.attention_notify import resolve_attention_account_alias
+
+    return resolve_attention_account_alias(
         portfolio,
         _mapping_or_empty(portfolio.get("metadata")),
         _mapping_or_empty(execution),
         _mapping_or_empty(plan),
+        env_keys=("SCHWAB_ACCOUNT_HASH", "ACCOUNT_ALIAS", "RUNTIME_CONTROL_ACCOUNT_KEY"),
     )
-    text = (
-        _first_nonempty_str(
-            sources,
-            ("account_alias", "account_hash", "account_id", "account"),
-            require_str=False,
-        )
-        or _first_env_nonempty("SCHWAB_ACCOUNT_HASH", "ACCOUNT_ALIAS", "RUNTIME_CONTROL_ACCOUNT_KEY")
-    )
-    if not text:
-        return "unknown"
-    return text[-8:] if len(text) > 8 else text
 
 
 def _resolve_attention_production_drift_status(
@@ -891,6 +883,10 @@ def maybe_publish_attention_for_admission(
             evaluate_attention,
             resolve_mandate_dd_budget,
         )
+        from quant_platform_kit.risk.attention_notify import (
+            extract_attention_run_context,
+            should_suppress_dry_run_attention,
+        )
         from charles_schwab_platform.notifications.attention import publish_attention_telegram_transition
     except ImportError:
         try:
@@ -927,15 +923,11 @@ def maybe_publish_attention_for_admission(
             previous = execution.get("notification_approved_gates") or []
             execution["notification_approved_gates"] = previous if approved[0] in previous else [*previous, *approved]
             notification_kwargs["approved_gate_reasons"] = approved
-    if dry_run_only and decision.level.value != "halt":
+    if should_suppress_dry_run_attention(decision, dry_run_only=dry_run_only, guard_reason_codes=reasons):
         return {"sent": 0, "skipped": 1, "failed": 0}
-    effective_occurred_at = occurred_at
-    effective_run_url = run_url
-    if execution is not None:
-        if effective_occurred_at is None:
-            effective_occurred_at = execution.get("started_at") or execution.get("occurred_at")
-        if effective_run_url is None:
-            effective_run_url = execution.get("run_url") or execution.get("console_run_url")
+    run_ctx = extract_attention_run_context(execution)
+    effective_occurred_at = occurred_at if occurred_at is not None else run_ctx.get("occurred_at")
+    effective_run_url = run_url if run_url is not None else run_ctx.get("run_url")
     return publish_attention_telegram_transition(
         **notification_kwargs,
         decision=decision,
