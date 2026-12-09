@@ -171,7 +171,7 @@ def _handle_schwab_cycle(*, dry_run_only_override: bool | None=None, response_bo
             entry().attach_cycle_execution_receipt(report, execution_result)
         except ValueError:
             pass
-        from charles_schwab_platform.application.runtime_report_summary import execution_report_status
+        from charles_schwab_platform.application.runtime_report_summary import resolve_cycle_report_status
         report_diagnostics = entry()._runtime_revision_diagnostics(
             signal=signal_diagnostics,
             **({'signal_snapshot': signal_snapshot} if has_signal_snapshot else {}),
@@ -182,7 +182,8 @@ def _handle_schwab_cycle(*, dry_run_only_override: bool | None=None, response_bo
         notification_publish_failures = execution_summary.get('notification_publish_failures')
         if notification_publish_failures:
             report_diagnostics['notification_publish_failures'] = notification_publish_failures
-        entry().finalize_runtime_report(report, status=execution_report_status(execution_summary), summary=execution_summary, diagnostics=report_diagnostics)
+        final_status = resolve_cycle_report_status(report, execution_summary, control_decision=control_decision)
+        entry().finalize_runtime_report(report, status=final_status, summary=execution_summary, diagnostics=report_diagnostics)
         entry().log_runtime_event(log_context, 'strategy_cycle_completed', message='Strategy dry-run completed' if dry_run_only_override else 'Strategy execution completed', execution_window=execution_window)
         return (response_body, 200)
     except Exception as exc:

@@ -116,3 +116,192 @@ def test_actual_early_guard_persists_only_when_enabled_and_never_builds_client(m
     assert [kind for kind, _ in calls] == ([] if not enabled else ["archive"] if persist_fails else ["archive", "candidate"])
     if enabled:
         assert calls[0][1]["status"] == "skipped"
+
+
+def paused_report():
+    return dict(
+        schema_version="runtime_report.v1",
+        platform="schwab",
+        strategy_profile="core",
+        service_name="test-service",
+        runtime_target=deepcopy(TARGET),
+        dry_run=True,
+        run_id="paused-run",
+        started_at=NOW.isoformat(),
+        status="ok",
+        errors=[],
+        summary={
+            "execution_status": "blocked",
+            "no_op_reason": "rejected:runtime_risk_limits",
+            "notification_digest": {
+                "schema_version": "qsl.notification_cycle.v1",
+                "dry_run": True,
+                "routine": False,
+            },
+            "notification_events": [{"event_kind": "blocked_run"}],
+        },
+        diagnostics={
+            "runtime_control": {
+                "configured": True,
+                "ok": True,
+                "found": True,
+                "trading_enabled": False,
+                "observation_role": "paused",
+                "execution_mode": "paused",
+                "reason": "control_plane_paused",
+            }
+        },
+    )
+
+
+def test_control_plane_paused_projects_and_persists_canonical_paused_row(candidate_store):
+    objects, _, _, base = candidate_store
+    env = {**base, "DIGEST_STORE_TARGET": "primary-live"}
+    store = unified.GCSNotificationStore(env, client=object())
+    payload = project(paused_report())
+    row = payload["runs"][0]
+    assert row["actually_ran"] is False
+    assert row["cycle_count"] == 0
+    assert row["status"] == "ok"
+    assert row["execution_status"] == "not_run"
+    assert row["reason_code"] == "paused"
+    assert row["order_count"] is None and row["fill_count"] is None
+    assert row["notification_events"] == []
+    assert unified.persist_projected_candidate(payload, env=env, store=store)
+    saved = next(json.loads(body) for _, body in objects.values())
+    assert saved["runs"][0]["reason_code"] == "paused"
+    assert saved["runs"][0]["actually_ran"] is False
+
+
+@pytest.mark.parametrize("mutation", ["status_error", "missing_pause_reason", "live_digest"])
+def test_control_plane_paused_fail_closed_rejections(mutation):
+    report = paused_report()
+    if mutation == "status_error":
+        report["status"] = "error"
+    elif mutation == "missing_pause_reason":
+        report["diagnostics"]["runtime_control"]["reason"] = "control_plane_active"
+    else:
+        report["summary"]["notification_digest"]["dry_run"] = False
+    with pytest.raises(ValueError):
+        project(report)
+
+
+def test_resolve_cycle_report_status_clean_pause_and_fail_closed_guards():
+    from charles_schwab_platform.application.runtime_control_client import RuntimeControlDecision
+    from charles_schwab_platform.application.runtime_report_summary import resolve_cycle_report_status
+
+    paused_decision = RuntimeControlDecision(
+        configured=True, ok=True, found=True, observation_role="paused",
+        execution_mode="paused", strategy_profile="core", trading_enabled=False,
+        risk_tier=None, revision=1, reason="control_plane_paused",
+    )
+    base_report = paused_report()
+    base_summary = {"execution_status": "blocked", "orders_submitted_count": 0, "orders_pending_count": 0}
+    assert resolve_cycle_report_status(base_report, base_summary, control_decision=paused_decision) == "ok"
+
+    # Fail-closed mutations must keep outer status='error' for blocked/error summaries
+    fail_cases = [
+        ({**deepcopy(base_report), "dry_run": False}, base_summary, paused_decision),
+        ({**deepcopy(base_report), "errors": [{"message": "boom"}]}, base_summary, paused_decision),
+        ({**deepcopy(base_report), "error_summary": {"errors": ["nested"]}}, base_summary, paused_decision),
+        (base_report, {**base_summary, "orders_submitted_count": 1}, paused_decision),
+        (base_report, {**base_summary, "orders_pending_count": 1}, paused_decision),
+        (base_report, {**base_summary, "broker_submission_done": True}, paused_decision),
+        (base_report, {**base_summary, "auth_expired": True}, paused_decision),
+        (base_report, {**base_summary, "error": "strategy_failed"}, paused_decision),
+        (base_report, {**base_summary, "execution_status": "error"}, paused_decision),
+        (base_report, {**base_summary, "execution_status": "failed"}, paused_decision),
+        (
+            base_report,
+            base_summary,
+            RuntimeControlDecision(
+                configured=True, ok=True, found=False, observation_role="paused",
+                execution_mode="paused", strategy_profile="core", trading_enabled=False,
+                risk_tier=None, revision=1, reason="account_not_found_in_control_plane",
+            ),
+        ),
+    ]
+    for mutated_report, mutated_summary, decision in fail_cases:
+        assert resolve_cycle_report_status(mutated_report, mutated_summary, control_decision=decision) == "error"
+
+    # Pending reconciliation is never treated as a clean pause override
+    from charles_schwab_platform.application.runtime_report_summary import is_clean_control_paused_cycle
+    assert is_clean_control_paused_cycle(
+        base_report,
+        {**base_summary, "execution_status": "pending_reconciliation", "orders_pending_count": 1},
+        control_decision=paused_decision,
+    ) is False
+
+
+@pytest.mark.parametrize(
+    ("is_paused", "summary_extra", "expected_status"),
+    [
+        (True, {}, "ok"),
+        (False, {}, "error"),
+        (True, {"orders_submitted_count": 1}, "error"),
+        (True, {"orders_pending_count": 1}, "error"),
+        (True, {"auth_expired": True}, "error"),
+    ],
+)
+def test_handle_schwab_cycle_route_finalizes_clean_pause_and_fails_closed(
+    monkeypatch, is_paused, summary_extra, expected_status
+):
+    from charles_schwab_platform.application.runtime_control_client import RuntimeControlDecision
+
+    source = Path(__file__).resolve().parents[1] / "src" / "charles_schwab_platform" / "http_routes.py"
+    node = next(
+        x for x in ast.parse(source.read_text()).body
+        if isinstance(x, ast.FunctionDef) and x.name == "_handle_schwab_cycle"
+    )
+    finalized = []
+    decision = RuntimeControlDecision(
+        configured=True, ok=True, found=True,
+        observation_role="paused" if is_paused else "active",
+        execution_mode="paused" if is_paused else "live",
+        strategy_profile="core", trading_enabled=not is_paused,
+        risk_tier=None, revision=1,
+        reason="control_plane_paused" if is_paused else "control_plane_active",
+    )
+    report_obj = paused_report()
+    report_obj["dry_run"] = is_paused
+    report_obj["diagnostics"] = {}
+    summary = {"execution_status": "blocked", "orders_submitted_count": 0, "orders_pending_count": 0, **summary_extra}
+    reporting = SimpleNamespace(build_log_context=lambda: object())
+    composer = SimpleNamespace(build_reporting_adapters=lambda: reporting, build_client=lambda: object())
+    fake_entry = SimpleNamespace(
+        RUNTIME_SETTINGS=SimpleNamespace(runtime_target_enabled=True, runtime_target=None),
+        STRATEGY_PROFILE="core",
+        SERVICE_NAME="test-service",
+        build_composer=lambda **_kw: composer,
+        build_execution_report=lambda _ctx, dry_run_only_override=None: report_obj,
+        signal_provenance=SimpleNamespace(reset=lambda: None, snapshot=lambda: None),
+        load_strategy_plugin_signals=lambda *_a, **_kw: ((), None),
+        attach_strategy_plugin_report=lambda *_a, **_kw: None,
+        _schwab_market_open_now=lambda: (True, None),
+        _schwab_force_run_env=lambda: True,
+        log_runtime_event=lambda *_a, **_kw: None,
+        dca_execution_unsupported_reason=lambda *_a, **_kw: None,
+        publish_strategy_plugin_alerts=lambda *_a, **_kw: None,
+        run_strategy_core=lambda *_a, **_kw: SimpleNamespace(execution=summary, allocation={}, submitted_orders=(), trade_logs=()),
+        _signal_diagnostics_from_result=lambda *_a, **_kw: {},
+        build_signal_snapshot=lambda **_kw: {},
+        _has_signal_snapshot_details=lambda *_a, **_kw: False,
+        _summarize_cycle_result_for_report=lambda *_a, **_kw: dict(summary),
+        attach_cycle_execution_receipt=lambda *_a, **_kw: None,
+        _runtime_revision_diagnostics=lambda **_kw: {},
+        finalize_runtime_report=lambda rep, **kw: finalized.append(kw["status"]) or rep.update(kw),
+        attach_signal_data_provenance=lambda *_a, **_kw: None,
+        attach_terminal_fallback_execution_receipt=lambda *_a, **_kw: None,
+        persist_execution_report=lambda *_a, **_kw: "synthetic-report-path",
+        _report_requires_digest_coverage=lambda *_a, **_kw: False,
+    )
+    monkeypatch.setattr(unified, "persist_completed_report", lambda *_a, **_kw: True)
+    namespace = {
+        "entry": lambda: fake_entry,
+        "_apply_runtime_control_gate": lambda *_a, **_kw: (True if is_paused else None, decision),
+        "os": __import__("os"),
+    }
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"), namespace)
+    body, code = namespace["_handle_schwab_cycle"]()
+    assert (body, code) == ("OK", 200)
+    assert finalized == [expected_status]
