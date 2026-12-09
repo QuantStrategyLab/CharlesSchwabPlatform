@@ -15,6 +15,8 @@ from contextvars import ContextVar
 from dataclasses import replace
 from datetime import datetime, timezone
 
+from quant_platform_kit.notifications.ordered_store import OrderedMarkerStore, StaleObservation
+
 from .digest_snapshot.digest_candidates import project_reports
 from .digest_snapshot.digest_routing import defer_routine_cycle_to_digest
 from .digest_snapshot.unified_contract import (
@@ -187,22 +189,12 @@ class GCSNotificationStore:
         return True
 
 
-class StaleObservation(RuntimeError):
-    pass
+class _OrderedStore(OrderedMarkerStore):
+    """Keep the Schwab ``(store, event)`` constructor over the shared adapter."""
 
-
-class _OrderedStore:
     def __init__(self, store, event):
-        self.store, self.event = store, event
-
-    def read(self, key):
-        version, value = self.store.read(key)
-        if value and value.get("observed_at") and _stamp(value["observed_at"]) > self.event.occurred_at:
-            raise StaleObservation("notification_observation_out_of_order")
-        return version, value
-
-    def compare_and_set(self, key, version, value):
-        return self.store.compare_and_set(key, version, {**value, "observed_at": self.event.occurred_at.isoformat()})
+        super().__init__(store, event.occurred_at)
+        self.event = event
 
 
 def event_for(kind, *, profile=None, reason=None, occurred_at=None, source_run_id=None,

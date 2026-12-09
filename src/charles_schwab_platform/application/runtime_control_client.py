@@ -19,6 +19,7 @@ from quant_platform_kit.common.runtime_control_client import (
     apply_runtime_control_gate as _qpk_apply_runtime_control_gate,
     fetch_runtime_control_config,
     is_control_plane_paused_report,
+    is_explicit_control_plane_pause,
 )
 
 
@@ -54,4 +55,5 @@ __all__ = [
     "apply_runtime_control_gate",
     "fetch_runtime_control_config",
     "is_control_plane_paused_report",
+    "is_explicit_control_plane_pause",
 ]

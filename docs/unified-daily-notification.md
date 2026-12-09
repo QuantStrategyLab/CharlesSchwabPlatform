@@ -20,14 +20,16 @@ receipt still says reconciliation is required, and fill counts stay unknown
 until individually confirmed. The workflow link remains available without a web
 preview. The manual healthy-check option cannot force an immediate message.
 
-The notification-only source snapshot follows QPK revision
-`2b04882058666ebc81d1650d93fa2105ec4ba3d8`. The trading dependency remains
+The notification helpers import directly from the QuantPlatformKit revision
+pinned in `pyproject.toml` and `uv.lock`
+(`0a5a47d1d746e4018f0c313f64459a22357ee26a`). The trading dependency remains
 pinned separately to the existing revision in `pyproject.toml`.
 
-The notification-only QPK source snapshot in `notifications/digest_snapshot/`
-includes Schwab-specific per-run projection and `block_reason` facts through
-`notifications.block_reason`. The trading and strategy pins, order execution,
-funding, risk, account enablement and durable report writes are unchanged.
+The `notifications/digest_snapshot/` modules remain as Schwab compatibility
+import paths and include Schwab-specific per-run projection and `block_reason`
+facts through `notifications.block_reason`. The trading and strategy pins, order
+execution, funding, risk, account enablement and durable report writes are
+unchanged.
 
 Before deploying this policy, validate the exact active target's private archived
 report, candidate store and QRS receiver. Existing cloud monitor wiring uses
@@ -91,8 +93,8 @@ counts. A schedule-proven idle window has no source run ID. Both forms survive
 the generation-checked store without inventing a trade count. The QRS receiver
 keeps unknown counts separate from target coverage; its test-only snapshot
 records the base source and exact backported patch source and hash in
-`tests/qrs_snapshot/provenance.json`. The runtime QPK snapshot and dependency
-pins are unchanged.
+`tests/qrs_snapshot/provenance.json`. The runtime notification helpers are
+imported from the pinned QPK dependency rather than a vendored source snapshot.
 
 Runtime Guard notifications keep the localized summary and workflow link. Raw
 provider audit entries remain in their original restricted logs and are not
