@@ -136,7 +136,7 @@ def test_notification_snapshots_match_recorded_source_hashes():
         assert hashlib.sha256((SNAPSHOT / name).read_bytes()).hexdigest() == metadata["sha256"]
     snapshot = Path(unified.__file__).parent / "digest_snapshot"
     provenance = json.loads((snapshot / "provenance.json").read_text())
-    assert provenance["source_commit"] == "0a5a47d1d746e4018f0c313f64459a22357ee26a"
+    assert provenance["source_commit"] == "597821295b169f80f1030942766af582b23e99ae"
     assert provenance["files"] == {}
     assert provenance["re_exports"] == {
         "unified_contract.py": "quant_platform_kit.notifications.unified_contract",
