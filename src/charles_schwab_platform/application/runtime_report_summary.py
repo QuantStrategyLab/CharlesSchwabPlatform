@@ -4,11 +4,11 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 
 from charles_schwab_platform.application.account_new_risk_gate_support import copy_fuse_telemetry
-from charles_schwab_platform.application.runtime_control_client import (
+from charles_schwab_platform.notifications.block_reason import clean_block_reason
+from quant_platform_kit.common.runtime_control_client import (
     is_control_plane_paused_report,
     is_explicit_control_plane_pause,
 )
-from charles_schwab_platform.notifications.block_reason import clean_block_reason
 
 
 def _as_mapping(value: object) -> dict[str, object]:
