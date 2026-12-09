@@ -197,3 +197,14 @@ def test_report_with_failed_notification_delivery_is_rejected():
 
     assert accepted is False
     assert "notification delivery not acknowledged" in reason
+
+
+def test_base_report_uris_ignore_firstrade_state_bucket(monkeypatch):
+    monkeypatch.setenv("RUNTIME_HEARTBEAT_GCS_URIS", "gs://example-extra/reports/")
+    monkeypatch.setenv("EXECUTION_REPORT_GCS_URI", "gs://example-reports/reports/")
+    monkeypatch.setenv("FIRSTRADE_GCS_STATE_BUCKET", "example-firstrade-state")
+
+    assert heartbeat._base_report_uris() == [
+        "gs://example-extra/reports",
+        "gs://example-reports/reports",
+    ]

@@ -1,11 +1,11 @@
 {
   "repository": "QuantStrategyLab/QuantPlatformKit",
-  "source_commit": "0a5a47d1d746e4018f0c313f64459a22357ee26a",
+  "source_commit": "597821295b169f80f1030942766af582b23e99ae",
   "method": "runtime notification helpers are imported directly from the pinned QuantPlatformKit; no vendored source snapshot remains",
   "files": {},
   "re_exports": {
     "unified_contract.py": "quant_platform_kit.notifications.unified_contract",
     "digest_routing.py": "quant_platform_kit.notifications.digest_routing"
   },
-  "source_merge_commit": "0a5a47d1d746e4018f0c313f64459a22357ee26a"
+  "source_merge_commit": "597821295b169f80f1030942766af582b23e99ae"
 }

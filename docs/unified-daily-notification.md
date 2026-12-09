@@ -22,7 +22,7 @@ preview. The manual healthy-check option cannot force an immediate message.
 
 The notification helpers import directly from the QuantPlatformKit revision
 pinned in `pyproject.toml` and `uv.lock`
-(`0a5a47d1d746e4018f0c313f64459a22357ee26a`). The trading dependency remains
+(`597821295b169f80f1030942766af582b23e99ae`). The trading dependency remains
 pinned separately to the existing revision in `pyproject.toml`.
 
 The `notifications/digest_snapshot/` modules remain as Schwab compatibility
