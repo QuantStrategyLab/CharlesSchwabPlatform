@@ -122,6 +122,41 @@ _CLEAN_PAUSED_EXECUTION_STATUSES = frozenset({
 })
 
 
+def is_explicit_control_plane_pause(control_decision: object | None) -> bool:
+    """Return True only when Console explicitly confirmed account is paused."""
+    return (
+        control_decision is not None
+        and getattr(control_decision, "configured", False) is True
+        and getattr(control_decision, "ok", False) is True
+        and getattr(control_decision, "found", False) is True
+        and getattr(control_decision, "trading_enabled", True) is False
+        and str(getattr(control_decision, "observation_role", "") or "").strip().lower() == "paused"
+        and str(getattr(control_decision, "reason", "") or "").strip() == "control_plane_paused"
+    )
+
+
+def build_control_plane_paused_summary() -> dict[str, object]:
+    """Build canonical no-op execution summary for an explicit Console pause."""
+    return {
+        "result": "no_op",
+        "execution_status": "no_op",
+        "no_op_reason": "control_plane_paused",
+        "orders_submitted_count": 0,
+        "broker_submission_done": False,
+        "orders_pending_count": 0,
+        "order_events_count": 0,
+        "orders_previewed_count": 0,
+        "dry_run_order_preview_available": False,
+        "dry_run_preview": False,
+        "notes_count": 0,
+        "notification_digest": {
+            "schema_version": "qsl.notification_cycle.v1",
+            "dry_run": True,
+            "routine": False,
+        },
+    }
+
+
 def is_clean_control_paused_cycle(
     report: Mapping[str, object] | None,
     execution_summary: Mapping[str, object] | None,

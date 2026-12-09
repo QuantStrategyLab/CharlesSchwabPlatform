@@ -1,7 +1,7 @@
 """Admission-blocked HTTP calls remain non-runs; no broker or notification calls."""
 import ast
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -302,6 +302,161 @@ def test_handle_schwab_cycle_route_finalizes_clean_pause_and_fails_closed(
         "os": __import__("os"),
     }
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"), namespace)
-    body, code = namespace["_handle_schwab_cycle"]()
+    body, code = namespace["_handle_schwab_cycle"](dry_run_only_override=False)
     assert (body, code) == ("OK", 200)
     assert finalized == [expected_status]
+
+
+def test_handle_schwab_cycle_control_plane_paused_early_exits_and_passes_heartbeat(monkeypatch):
+    from charles_schwab_platform.application.runtime_control_client import RuntimeControlDecision
+    from scripts import execution_report_heartbeat as heartbeat
+
+    source = Path(__file__).resolve().parents[1] / "src" / "charles_schwab_platform" / "http_routes.py"
+    node = next(
+        x for x in ast.parse(source.read_text()).body
+        if isinstance(x, ast.FunctionDef) and x.name == "_handle_schwab_cycle"
+    )
+    decision = RuntimeControlDecision(
+        configured=True, ok=True, found=True,
+        observation_role="paused", execution_mode="paused",
+        strategy_profile="core", trading_enabled=False,
+        risk_tier=None, revision=1, reason="control_plane_paused",
+    )
+    report_obj = {
+        "schema_version": "runtime_report.v1",
+        "platform": "schwab",
+        "strategy_profile": "core",
+        "service_name": "test-service",
+        "runtime_target": deepcopy(TARGET),
+        "dry_run": True,
+        "run_id": "schwab-paused-early-exit",
+        "started_at": NOW.isoformat(),
+        "finished_at": (NOW + timedelta(seconds=1)).isoformat(),
+        "errors": [],
+        "diagnostics": {},
+        "summary": {},
+    }
+    persisted = []
+    candidates = []
+    coverage_alerts = []
+    reporting = SimpleNamespace(build_log_context=lambda: object())
+    composer = SimpleNamespace(
+        build_reporting_adapters=lambda: reporting,
+        build_client=lambda: pytest.fail("paused early exit must not build Schwab client"),
+    )
+    fake_entry = SimpleNamespace(
+        RUNTIME_SETTINGS=SimpleNamespace(runtime_target_enabled=True, runtime_target=None),
+        STRATEGY_PROFILE="core",
+        SERVICE_NAME="test-service",
+        build_composer=lambda **_kw: composer,
+        build_execution_report=lambda _ctx, dry_run_only_override=None: report_obj,
+        signal_provenance=SimpleNamespace(reset=lambda: None, snapshot=lambda: None),
+        load_strategy_plugin_signals=lambda *_a, **_kw: pytest.fail("paused early exit must not load plugins"),
+        attach_strategy_plugin_report=lambda *_a, **_kw: None,
+        log_runtime_event=lambda *_a, **_kw: None,
+        run_strategy_core=lambda *_a, **_kw: pytest.fail("paused early exit must not run strategy"),
+        _runtime_revision_diagnostics=lambda **kw: dict(kw),
+        finalize_runtime_report=lambda rep, **kw: rep.update(
+            status=kw["status"],
+            summary=kw["summary"],
+            diagnostics={**(rep.get("diagnostics") or {}), **(kw.get("diagnostics") or {})},
+        ),
+        attach_signal_data_provenance=lambda *_a, **_kw: None,
+        attach_terminal_fallback_execution_receipt=lambda *_a, **_kw: None,
+        persist_execution_report=lambda rep, **_kw: persisted.append(deepcopy(rep)) or "synthetic-report-path",
+        _report_requires_digest_coverage=lambda rep: True,
+        _notify_digest_coverage_failure=lambda: coverage_alerts.append(True),
+    )
+    monkeypatch.setattr(unified, "persist_completed_report", lambda rep: candidates.append(deepcopy(rep)) or True)
+    namespace = {
+        "entry": lambda: fake_entry,
+        "_apply_runtime_control_gate": lambda *_a, **_kw: (True, decision),
+        "os": __import__("os"),
+    }
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"), namespace)
+    body, code = namespace["_handle_schwab_cycle"]()
+    assert (body, code) == ("Control Plane Paused", 200)
+    assert coverage_alerts == []
+    assert len(persisted) == 1 and len(candidates) == 1
+    rep = persisted[0]
+    assert rep["status"] == "ok"
+    assert rep["summary"]["execution_status"] == "no_op"
+    assert rep["summary"]["no_op_reason"] == "control_plane_paused"
+    # Projection produces canonical paused row
+    projected = project(rep)["runs"][0]
+    assert projected["actually_ran"] is False
+    assert projected["status"] == "ok"
+    assert projected["execution_status"] == "not_run"
+    assert projected["reason_code"] == "paused"
+    assert projected["notification_events"] == []
+    # Heartbeat accepts and quiets the paused report without alerts
+    assert heartbeat._is_accepted_report(rep)[0] is True
+    assert heartbeat._is_quiet_report(rep, now=NOW + timedelta(minutes=1)) is True
+
+
+@pytest.mark.parametrize(
+    ("override", "decision_kwargs"),
+    [
+        (True, None),  # /dry-run drill must still execute strategy
+        (None, {"ok": False, "found": False, "reason": "control_plane_unreachable"}),
+        (None, {"ok": True, "found": False, "reason": "account_not_found_in_control_plane"}),
+    ],
+)
+def test_handle_schwab_cycle_does_not_early_exit_on_drill_or_control_errors(monkeypatch, override, decision_kwargs):
+    from charles_schwab_platform.application.runtime_control_client import RuntimeControlDecision
+
+    source = Path(__file__).resolve().parents[1] / "src" / "charles_schwab_platform" / "http_routes.py"
+    node = next(
+        x for x in ast.parse(source.read_text()).body
+        if isinstance(x, ast.FunctionDef) and x.name == "_handle_schwab_cycle"
+    )
+    decision = None if decision_kwargs is None else RuntimeControlDecision(
+        configured=True, observation_role="paused", execution_mode="paused",
+        strategy_profile="core", trading_enabled=False, risk_tier=None, revision=1,
+        **decision_kwargs,
+    )
+    strategy_called = []
+    report_obj = paused_report()
+    report_obj["diagnostics"] = {}
+    summary = {"execution_status": "no_op", "orders_submitted_count": 0, "orders_pending_count": 0}
+    reporting = SimpleNamespace(build_log_context=lambda: object())
+    composer = SimpleNamespace(build_reporting_adapters=lambda: reporting, build_client=lambda: object())
+    fake_entry = SimpleNamespace(
+        RUNTIME_SETTINGS=SimpleNamespace(runtime_target_enabled=True, runtime_target=None),
+        STRATEGY_PROFILE="core",
+        SERVICE_NAME="test-service",
+        build_composer=lambda **_kw: composer,
+        build_execution_report=lambda _ctx, dry_run_only_override=None: report_obj,
+        signal_provenance=SimpleNamespace(reset=lambda: None, snapshot=lambda: None),
+        load_strategy_plugin_signals=lambda *_a, **_kw: ((), None),
+        attach_strategy_plugin_report=lambda *_a, **_kw: None,
+        _schwab_market_open_now=lambda: (True, None),
+        _schwab_force_run_env=lambda: True,
+        log_runtime_event=lambda *_a, **_kw: None,
+        dca_execution_unsupported_reason=lambda *_a, **_kw: None,
+        publish_strategy_plugin_alerts=lambda *_a, **_kw: None,
+        run_strategy_core=lambda *_a, **_kw: strategy_called.append(True) or SimpleNamespace(
+            execution=summary, allocation={}, submitted_orders=(), trade_logs=()
+        ),
+        _signal_diagnostics_from_result=lambda *_a, **_kw: {},
+        build_signal_snapshot=lambda **_kw: {},
+        _has_signal_snapshot_details=lambda *_a, **_kw: False,
+        _summarize_cycle_result_for_report=lambda *_a, **_kw: dict(summary),
+        attach_cycle_execution_receipt=lambda *_a, **_kw: None,
+        _runtime_revision_diagnostics=lambda **_kw: {},
+        finalize_runtime_report=lambda rep, **kw: rep.update(kw),
+        attach_signal_data_provenance=lambda *_a, **_kw: None,
+        attach_terminal_fallback_execution_receipt=lambda *_a, **_kw: None,
+        persist_execution_report=lambda *_a, **_kw: "synthetic-report-path",
+        _report_requires_digest_coverage=lambda *_a, **_kw: False,
+    )
+    monkeypatch.setattr(unified, "persist_completed_report", lambda *_a, **_kw: True)
+    namespace = {
+        "entry": lambda: fake_entry,
+        "_apply_runtime_control_gate": lambda *_a, **_kw: (True, decision),
+        "os": __import__("os"),
+    }
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"), namespace)
+    _body, code = namespace["_handle_schwab_cycle"](dry_run_only_override=override)
+    assert code == 200
+    assert strategy_called == [True]
