@@ -674,8 +674,7 @@ def evaluate_portfolio_new_risk_admission(
 
 
 def new_risk_buy_prohibited(result: NewRiskAdmissionResult) -> bool:
-    if result is None:
-        return False
+    """Preserve ``result`` keyword and fail-closed AttributeError on None/malformed objects."""
     _ = result.disposition
     return _qpk_new_risk_buy_prohibited(result)
 
@@ -686,7 +685,7 @@ def apply_combined_scale_to_allocation_targets(
 ) -> dict[str, Any]:
     """Shrink allocation targets by admission combined_scale; omit when scale missing."""
     return _qpk_apply_combined_scale(
-        allocation, combined_scale=combined_scale, allocation=True
+        targets=allocation, combined_scale=combined_scale, allocation=True
     )
 
 
