@@ -941,9 +941,13 @@ def emit_completed_candidates(env, *, now=None, read=None, upload=None, required
     archived_risk_blocks = set()
 
     def project_completed(reports, **kwargs):
+        from charles_schwab_platform.application.runtime_control_client import (
+            is_control_plane_paused_report,
+        )
+
         selected = []
         for report in reports:
-            if report.get("dry_run") is True:
+            if report.get("dry_run") is True and not is_control_plane_paused_report(report):
                 continue
             summary = report.get("summary") or {}
             diagnostics = report.get("diagnostics") or {}
