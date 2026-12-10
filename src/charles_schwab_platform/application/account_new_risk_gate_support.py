@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from quant_platform_kit.common.broker_new_risk_gate_helpers import (
+    coerce_optional_float,
+    mapping_or_empty,
+    positive_limit_or_none,
     resolve_fuse_readback_inputs,
 )
 from quant_platform_kit.risk.account_new_risk_gate import (
@@ -22,7 +22,23 @@ from quant_platform_kit.risk.account_new_risk_gate import (
     NewRiskDisposition,
     evaluate_new_risk_admission,
 )
-from quant_platform_kit.risk.contracts import RuntimeRiskLimits
+from quant_platform_kit.risk.account_new_risk_gate_support import (
+    FUSE_CONTROL_ENV_KEYS,
+    apply_combined_scale_to_allocation_targets as _qpk_apply_combined_scale,
+    attach_snapshot_fuse_metadata as _qpk_attach_snapshot_fuse_metadata,
+    coerce_positive_float,
+    copy_fuse_telemetry as _qpk_copy_fuse_telemetry,
+    current_fuse_trade_date,
+    first_env_nonempty,
+    first_nonempty_str,
+    fuse_telemetry_from_admission,
+    is_account_new_risk_gate_enabled,
+    merge_fuse_telemetry as _qpk_merge_fuse_telemetry,
+    new_risk_buy_prohibited as _qpk_new_risk_buy_prohibited,
+    portfolio_has_explicit_fuse_readback,
+    runtime_risk_limits_for_daily_loss_axis,
+    snapshot_has_fuse_signal,
+)
 from quant_platform_kit.risk.cycle_new_risk_health import (
     CycleNewRiskHealthEvidence,
     apply_cycle_new_risk_health_axes,
@@ -33,52 +49,30 @@ from quant_platform_kit.risk.production_drift_new_risk import (
 
 ACCOUNT_NEW_RISK_GATE_ENV = "ACCOUNT_NEW_RISK_GATE"
 _FUSE_STATE_SOURCE_ENV_KEYS = ("FUSE_READBACK_STATE_PATH", "FUSE_READBACK_STATE_URI")
-_FUSE_CONTROL_ENV_KEYS = (
-    "FUSE_READBACK_MODE",
-    "FUSE_TRADE_DATE",
-    "FUSE_OBSERVE_UNTIL",
-    *_FUSE_STATE_SOURCE_ENV_KEYS,
-)
 _MAX_DAILY_LOSS_ENV_KEYS = ("SCHWAB_MAX_DAILY_LOSS_USD", "MAX_DAILY_LOSS_USD")
 
 _DEFAULT_STRATEGY_PROFILE = "soxl_soxx_trend_income"
 _DEFAULT_DOMAIN = "us_equity"
 
-# Minimal carrier for gate-only daily-loss axis; not a production RRL binding.
-_DAILY_LOSS_LIMIT_CARRIER_SYMBOL = "SPY"
-
-_cycle_snapshot: InjectedReconciliationSnapshot | None = None
-_cycle_market_timezone: str | None = None
-_cycle_snapshot_controls_from_env: bool = False
-_cycle_has_explicit_fuse_readback: bool = False
-
-_FUSE_TELEMETRY_KEYS = (
-    "fuse_readback_effective_mode",
-    "fuse_readback_would_block",
-    "fuse_readback_reason_codes",
-    "fuse_readback_observe_window_expired",
-)
-
-_MARKET_DEFAULT_TIMEZONES = {
+_MARKET_DEFAULT_TIMEZONES: dict[str, str] = {
     "US": "America/New_York",
     "US_EQUITY": "America/New_York",
     "HK": "Asia/Hong_Kong",
     "HK_EQUITY": "Asia/Hong_Kong",
 }
 
+_cycle_snapshot: InjectedReconciliationSnapshot | None = None
+_cycle_market_timezone: str | None = None
+_cycle_snapshot_controls_from_env: bool = False
+_cycle_has_explicit_fuse_readback: bool = False
 
-@dataclass(frozen=True)
-class MaxDailyLossResolution:
-    """Distinguish unconfigured vs resolvable vs illegal daily-loss limit inputs."""
-
-    status: str  # absent | valid | invalid
-    limit_usd: float | None = None
-    reason: str | None = None
-
-
-def is_account_new_risk_gate_enabled() -> bool:
-    """Production default on; set ACCOUNT_NEW_RISK_GATE=0 only for tests."""
-    return str(os.environ.get(ACCOUNT_NEW_RISK_GATE_ENV, "") or "").strip() != "0"
+# Backward-compatible private aliases for the shared pure helpers.
+_snapshot_has_fuse_signal = snapshot_has_fuse_signal
+_portfolio_has_explicit_fuse_readback = portfolio_has_explicit_fuse_readback
+_coerce_optional_float = coerce_optional_float
+_coerce_positive_float = coerce_positive_float
+_positive_limit_or_none = positive_limit_or_none
+_mapping_or_empty = mapping_or_empty
 
 
 def _market_to_timezone(market: object) -> str | None:
@@ -95,6 +89,15 @@ def _timezone_from_mapping(source: Mapping[str, Any] | None) -> str | None:
     if explicit_tz:
         return explicit_tz
     return _market_to_timezone(source.get("market"))
+
+
+@dataclass(frozen=True)
+class MaxDailyLossResolution:
+    """Distinguish unconfigured vs resolvable vs illegal daily-loss limit inputs."""
+
+    status: str  # absent | valid | invalid
+    limit_usd: float | None = None
+    reason: str | None = None
 
 
 def _resolve_runtime_target_timezone_or_market() -> tuple[str | None, str]:
@@ -149,52 +152,32 @@ def _current_fuse_trade_date(
     tz_name = str(market_timezone or "").strip() or _resolve_fuse_market_timezone(
         portfolio, execution=execution
     )
-    try:
-        tz = ZoneInfo(tz_name)
-    except Exception:
-        # Non-empty sentinel prevents resolve_fuse_readback_inputs from falling back to FUSE_TRADE_DATE.
-        return "__INVALID_MARKET_TIMEZONE__"
-    return datetime.now(tz).date().isoformat()
+    # Non-empty sentinel prevents resolve_fuse_readback_inputs from falling back to FUSE_TRADE_DATE.
+    return current_fuse_trade_date(
+        market_timezone=tz_name,
+        invalid_timezone_result="__INVALID_MARKET_TIMEZONE__",
+    )
 
 
 def attach_snapshot_fuse_metadata(portfolio: dict[str, Any], snapshot: Any) -> None:
     """Forward FUSE readback and market timezone from ``PortfolioSnapshot.metadata``.
 
-    Decision controls (``fuse_mode``, ``fuse_observe_until``, ``fuse_trade_date``)
-    are intentionally excluded because QPK ``resolve_fuse_readback_inputs`` reads
-    them strictly from runtime environment / explicit controls.
+    Mutates ``portfolio`` in place for existing callers. Decision controls
+    (``fuse_mode``, ``fuse_observe_until``, ``fuse_trade_date``) are intentionally
+    excluded because QPK ``resolve_fuse_readback_inputs`` reads them strictly from
+    runtime environment / explicit controls.
     """
     snapshot_metadata = getattr(snapshot, "metadata", None)
     if not isinstance(snapshot_metadata, Mapping):
         return
-    for key in ("fuse_enabled", "fuse_readback"):
-        if key in snapshot_metadata:
-            portfolio[key] = snapshot_metadata[key]
-    for key in ("market_timezone", "market"):
-        if key in snapshot_metadata and key not in portfolio:
-            portfolio[key] = snapshot_metadata[key]
-
-
-def fuse_telemetry_from_admission(admission: NewRiskAdmissionResult) -> dict[str, Any]:
-    """Extract redacted FUSE-2 decision fields (including non-blocking observe telemetry)."""
-    fuse_decision = getattr(admission, "fuse_decision", None)
-    if fuse_decision is None:
-        return {}
-    return {
-        "fuse_readback_effective_mode": fuse_decision.effective_mode,
-        "fuse_readback_would_block": bool(fuse_decision.would_block),
-        "fuse_readback_reason_codes": list(fuse_decision.reason_codes),
-        "fuse_readback_observe_window_expired": bool(fuse_decision.observe_window_expired),
-    }
+    portfolio.update(_qpk_attach_snapshot_fuse_metadata(portfolio, snapshot_metadata))
 
 
 def copy_fuse_telemetry(target: dict[str, Any], source: Mapping[str, Any] | None) -> None:
-    """Copy non-blocking FUSE-2 telemetry fields when present."""
+    """Copy non-blocking FUSE-2 telemetry fields in place when present."""
     if not isinstance(source, Mapping):
         return
-    for key in _FUSE_TELEMETRY_KEYS:
-        if key in source:
-            target[key] = source[key]
+    target.update(_qpk_copy_fuse_telemetry({}, source))
 
 
 def merge_fuse_telemetry(
@@ -202,46 +185,7 @@ def merge_fuse_telemetry(
     incoming: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
     """Merge FUSE telemetry across cycle checks without losing blocking evidence."""
-    base = dict(existing or {})
-    added = dict(incoming or {})
-    if not added:
-        return base
-    if not base:
-        return added
-    merged_mode = (
-        "enforce"
-        if "enforce" in (base.get("fuse_readback_effective_mode"), added.get("fuse_readback_effective_mode"))
-        else (added.get("fuse_readback_effective_mode") or base.get("fuse_readback_effective_mode"))
-    )
-    merged_reasons = list(
-        dict.fromkeys(
-            (
-                *(base.get("fuse_readback_reason_codes") or ()),
-                *(added.get("fuse_readback_reason_codes") or ()),
-            )
-        )
-    )
-    return {
-        "fuse_readback_effective_mode": merged_mode,
-        "fuse_readback_would_block": bool(
-            base.get("fuse_readback_would_block") or added.get("fuse_readback_would_block")
-        ),
-        "fuse_readback_reason_codes": merged_reasons,
-        "fuse_readback_observe_window_expired": bool(
-            base.get("fuse_readback_observe_window_expired")
-            or added.get("fuse_readback_observe_window_expired")
-        ),
-    }
-
-
-def _snapshot_has_fuse_signal(snapshot: InjectedReconciliationSnapshot) -> bool:
-    return (
-        bool(snapshot.fuse_enabled)
-        or snapshot.fuse_readback is not None
-        or snapshot.fuse_trade_date is not None
-        or snapshot.fuse_observe_until is not None
-        or snapshot.fuse_mode != "enforce"
-    )
+    return _qpk_merge_fuse_telemetry(existing, incoming)
 
 
 def _resolve_fuse_inputs_for_portfolio(
@@ -286,7 +230,7 @@ def is_fuse_readback_active(
         projection = _mapping_or_empty(portfolio.get("account_new_risk_snapshot"))
         if _resolve_fuse_inputs_for_portfolio(portfolio, projection, execution=execution).get("fuse_enabled"):
             return True
-    return any(str(os.environ.get(key) or "").strip() for key in _FUSE_CONTROL_ENV_KEYS)
+    return any(str(os.environ.get(key) or "").strip() for key in FUSE_CONTROL_ENV_KEYS)
 
 
 def is_effective_new_risk_gate_enabled(
@@ -301,24 +245,6 @@ def is_effective_new_risk_gate_enabled(
     )
 
 
-def _coerce_optional_float(value: object) -> float | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if not math.isfinite(number):
-        return None
-    return number
-
-
-def _coerce_positive_float(value: object) -> float | None:
-    """Accept only finite strictly positive floats."""
-    number = _coerce_optional_float(value)
-    return number if number is not None and number > 0.0 else None
-
-
 def _risk_input(value: object) -> float | str | None:
     """Preserve invalidity without putting non-finite numbers into JSON."""
     if value is None:
@@ -327,21 +253,8 @@ def _risk_input(value: object) -> float | str | None:
     return number if number is not None else "INVALID_RISK_INPUT"
 
 
-def _positive_limit_or_none(value: object) -> float | None:
-    """Accept only finite positive limits; never invent a production default."""
-    return _coerce_positive_float(value)
-
-
-def _mapping_or_empty(value: object) -> Mapping[str, Any]:
-    return value if isinstance(value, Mapping) else {}
-
-
 def _first_env_nonempty(*keys: str) -> str:
-    for key in keys:
-        value = str(os.environ.get(key) or "").strip()
-        if value:
-            return value
-    return ""
+    return first_env_nonempty(None, *keys) or ""
 
 
 def _first_nonempty_str(
@@ -350,15 +263,10 @@ def _first_nonempty_str(
     *,
     require_str: bool = True,
 ) -> str | None:
-    for source in sources:
-        for key in keys:
-            value = source.get(key)
-            if require_str:
-                if isinstance(value, str) and value.strip():
-                    return value.strip()
-            elif value is not None and str(value).strip():
-                return str(value).strip()
-    return None
+    return first_nonempty_str(
+        *(source.get(key) for source in sources for key in keys),
+        require_str=require_str,
+    )
 
 
 def _invalid_daily_loss(reason: str) -> MaxDailyLossResolution:
@@ -722,28 +630,6 @@ def _admission_for_daily_loss_resolution(
     return evaluate_new_risk_admission(snapshot, limits)
 
 
-def runtime_risk_limits_for_daily_loss_axis(
-    max_daily_loss_usd: float | None,
-) -> RuntimeRiskLimits | None:
-    """Build admission-only limits carrying ``max_daily_loss_usd``, or omit.
-
-    SPY/1.0 caps are a minimal legal RuntimeRiskLimits carrier for the gate only —
-    not a production RRL binding and not an exposure raise.
-    """
-    if max_daily_loss_usd is None:
-        return None
-    symbol = _DAILY_LOSS_LIMIT_CARRIER_SYMBOL
-    return RuntimeRiskLimits(
-        allowed_symbols=(symbol,),
-        product_leverage_factors={symbol: 1},
-        nominal_caps={symbol: 1.0},
-        total_nominal_exposure_cap=1.0,
-        total_effective_exposure_cap=1.0,
-        max_positions=1,
-        max_daily_loss_usd=max_daily_loss_usd,
-    )
-
-
 def build_snapshot_from_portfolio(
     portfolio: Mapping[str, Any],
     *,
@@ -788,7 +674,9 @@ def evaluate_portfolio_new_risk_admission(
 
 
 def new_risk_buy_prohibited(result: NewRiskAdmissionResult) -> bool:
-    return result.disposition == NewRiskDisposition.NEW_RISK_PROHIBITED
+    """Preserve ``result`` keyword and fail-closed AttributeError on None/malformed objects."""
+    _ = result.disposition
+    return _qpk_new_risk_buy_prohibited(result)
 
 
 def apply_combined_scale_to_allocation_targets(
@@ -796,14 +684,7 @@ def apply_combined_scale_to_allocation_targets(
     combined_scale: float | None,
 ) -> dict[str, Any]:
     """Shrink allocation targets by admission combined_scale; omit when scale missing."""
-    from quant_platform_kit.risk.capital_risk_envelope import apply_combined_scale_to_targets
-
-    allocation_out = dict(allocation or {})
-    allocation_out["targets"] = apply_combined_scale_to_targets(
-        allocation_out.get("targets"),
-        combined_scale,
-    )
-    return allocation_out
+    return _qpk_apply_combined_scale(allocation, combined_scale=combined_scale)
 
 
 _ATTENTION_PLATFORM = "schwab"
@@ -954,18 +835,6 @@ def get_cycle_snapshot() -> InjectedReconciliationSnapshot | None:
     return _cycle_snapshot
 
 
-def _portfolio_has_explicit_fuse_readback(portfolio: Mapping[str, Any] | None) -> bool:
-    if not isinstance(portfolio, Mapping):
-        return False
-    if "fuse_readback" in portfolio:
-        return True
-    for nested_key in ("metadata", "account_new_risk_snapshot"):
-        nested = portfolio.get(nested_key)
-        if isinstance(nested, Mapping) and "fuse_readback" in nested:
-            return True
-    return False
-
-
 def set_cycle_snapshot(
     snapshot: InjectedReconciliationSnapshot | None,
     *,
@@ -1033,7 +902,7 @@ def evaluate_cycle_new_risk_admission() -> NewRiskAdmissionResult:
     runtime_inputs = resolve_fuse_readback_inputs(
         {}, {}, current_trade_date=_current_fuse_trade_date(market_timezone=_cycle_market_timezone)
     )
-    env_fuse_active = any(str(os.environ.get(key) or "").strip() for key in _FUSE_CONTROL_ENV_KEYS)
+    env_fuse_active = any(str(os.environ.get(key) or "").strip() for key in FUSE_CONTROL_ENV_KEYS)
     env_state_source_active = any(
         str(os.environ.get(key) or "").strip() for key in _FUSE_STATE_SOURCE_ENV_KEYS
     )
