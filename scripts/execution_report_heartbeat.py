@@ -6,23 +6,31 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
-import subprocess
 import sys
 import urllib.request
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pathlib import Path
 
+from quant_platform_kit.common._execution_heartbeat_helpers import (
+    DEFAULT_ACCEPT_STAGES,
+    DEFAULT_ACCEPT_STATUSES,
+    DEFAULT_REJECT_STAGES,
+    DEFAULT_REJECT_STATUSES,
+    QUIET_EXECUTION_STATUSES,
+    ReportPolicy,
+    _market_closed_by_payload,
+    build_report_globs,
+    evaluate_report,
+    is_quiet_report,
+    match_report_payload,
+    resolve_base_report_uris,
+)
 from quant_platform_kit.common.execution_heartbeat_io import (
-    base_report_uris,
-    cat_gcs_json,
     describe_scheduler_job,
     enabled_value,
     env_bool,
     heartbeat_skip_reason_for_schedule,
-    hydrate_runtime_target_schedules,
-    list_gcs_objects,
     load_telegram_token_from_secret,
     month_segments,
     notice,
@@ -32,11 +40,9 @@ from quant_platform_kit.common.execution_heartbeat_io import (
     parse_schedule_day_of_month_field,
     parse_timestamp,
     payload_account_scope,
-    payload_matches,
     payload_service_name,
     report_errors,
     report_execution_status,
-    report_globs,
     report_notification_failure,
     report_status,
     run_gcloud,
@@ -48,6 +54,12 @@ from quant_platform_kit.common.execution_heartbeat_io import (
     split_values,
     telegram_secret_project,
     write_assessment,
+)
+from quant_platform_kit.common.execution_heartbeat_runner import (
+    HeartbeatProfile,
+    hydrate_target_schedules,
+    list_report_objects,
+    read_report_json,
 )
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -63,22 +75,18 @@ from quant_platform_kit.common.execution_receipts import attach_execution_receip
 from quant_platform_kit.common.operational_notification_localization import (  # noqa: E402
     format_operational_alert,
 )
-from quant_platform_kit.common.runtime_heartbeat_policy import filter_due_targets, filter_services_for_targets, load_runtime_targets, match_payload_target, runtime_target_configuration_has_enabled_targets, runtime_target_configuration_present, target_key, target_label, target_latest_due_at  # noqa: E402
+from quant_platform_kit.common.runtime_heartbeat_policy import filter_due_targets, filter_services_for_targets, load_runtime_targets, runtime_target_configuration_has_enabled_targets, runtime_target_configuration_present, target_key, target_label, target_latest_due_at  # noqa: E402
 
 
-DEFAULT_ACCEPT_STATUSES = {"ok", "skipped", "success", "completed", "no_action"}
-DEFAULT_REJECT_STATUSES = {"error", "failed", "failure", "cancelled", "canceled", "timed_out"}
-DEFAULT_ACCEPT_STAGES = {
-    "DRY_RUN_COMPLETED",
-    "FUNDING_BLOCKED",
-    "NO_ACTION",
-    "ORDERS_PLANNED",
-    "PARTIAL_SUBMITTED",
-    "RECONCILED",
-    "SUBMITTED",
-    "COMPLETED",
-}
-DEFAULT_REJECT_STAGES = {"ERROR", "EXECUTION_BLOCKED", "FAILED", "FAILURE"}
+# Schwab keeps its notification orchestration local, so only the policy
+# switches the shared runner owns are pinned here.
+_PROFILE = HeartbeatProfile(
+    schedule_window="rolling",
+    execution_gate="strict",
+    quiet_allow_dry_run=True,
+    quiet_allow_receipt_only=True,
+    allow_empty_report_json=True,
+)
 
 
 # Thin aliases keep existing module-level call sites and monkeypatches intact.
@@ -104,7 +112,7 @@ _month_segments = month_segments
 
 def _base_report_uris() -> list[str]:
     # Schwab reports never include Firstrade's state bucket.
-    return base_report_uris(include_firstrade_state_bucket=False)
+    return resolve_base_report_uris(os.environ)
 
 
 def _load_required_services() -> list[str]:
@@ -177,21 +185,17 @@ def _load_required_services() -> list[str]:
 
 
 def _report_globs(since: dt.datetime, now: dt.datetime) -> list[str]:
-    return report_globs(since, now, base_uris=_base_report_uris())
+    return build_report_globs(
+        since,
+        now,
+        env=os.environ,
+        base_uris=_base_report_uris(),
+        underscore_months=_PROFILE.underscore_month_globs,
+    )
 
 
 _run_gcloud = run_gcloud
 _scheduler_location = scheduler_location
-
-
-def _gcloud_project_runner(project: str | None):
-    def runner(args: list[str]) -> subprocess.CompletedProcess[str]:
-        command = list(args)
-        if project:
-            command.extend(["--project", project])
-        return _run_gcloud(command)
-
-    return runner
 
 
 def _describe_scheduler_job(
@@ -212,19 +216,22 @@ def _hydrate_runtime_target_schedules(
     *,
     project: str | None,
 ) -> list[dict[str, Any]]:
-    return hydrate_runtime_target_schedules(
+    return hydrate_target_schedules(
         targets,
         project=project,
+        env=os.environ,
         describe_job=_describe_scheduler_job,
     )
 
 
 def _list_gcs_objects(gcs_glob: str, *, project: str | None) -> list[dict[str, Any]]:
-    return list_gcs_objects(gcs_glob, runner=_gcloud_project_runner(project))
+    return list_report_objects(gcs_glob, project=project, gcloud=_run_gcloud)
 
 
 def _cat_gcs_json(uri: str, *, project: str | None) -> dict[str, Any] | None:
-    return cat_gcs_json(uri, runner=_gcloud_project_runner(project)) or None
+    # An empty object is unusable evidence for Schwab, matching the legacy
+    # ``cat_gcs_json(...) or None`` behaviour.
+    return read_report_json(uri, project=project, gcloud=_run_gcloud, allow_empty=False)
 
 
 _object_uri = object_uri
@@ -250,87 +257,37 @@ def _payload_matches(
     *,
     required_targets: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, str, str]:
-    expected_platform = (os.environ.get("RUNTIME_HEARTBEAT_REPORT_PLATFORM") or "").strip().lower()
-    if expected_platform:
-        platform = str(payload.get("platform") or "").strip().lower()
-        if platform != expected_platform:
-            return False, "", f"platform={platform or '-'}"
-
-    expected_scope = (os.environ.get("RUNTIME_HEARTBEAT_ACCOUNT_SCOPE") or "").strip().lower()
-    if expected_scope:
-        account_scope = _payload_account_scope(payload).lower()
-        if account_scope != expected_scope:
-            return False, "", f"account_scope={account_scope or '-'}"
-
-    service_name = _payload_service_name(payload)
-    if not payload_matches(
+    return match_report_payload(
         payload,
-        platform=expected_platform,
-        services=required_services,
-        account_scope=expected_scope,
-    ):
-        return False, service_name, f"service_name={service_name or '-'}"
-    if required_targets:
-        matched_target, reason = match_payload_target(payload, required_targets)
-        if matched_target:
-            return True, matched_target, reason
-        target_services = {
-            str(target.get("service") or "").strip()
-            for target in required_targets
-        }
-        if service_name in target_services:
-            return False, service_name, reason
-    return True, service_name, "matched filters"
+        required_services,
+        expected_platform=(os.environ.get("RUNTIME_HEARTBEAT_REPORT_PLATFORM") or "").strip().lower(),
+        expected_scope=(os.environ.get("RUNTIME_HEARTBEAT_ACCOUNT_SCOPE") or "").strip().lower(),
+        required_targets=required_targets,
+    )
+
+
+def _report_policy() -> ReportPolicy:
+    def configured(name: str, default: frozenset[str]) -> frozenset[str]:
+        return frozenset(split_values(os.environ.get(name)) or default)
+
+    return ReportPolicy(
+        accept_statuses=configured("RUNTIME_HEARTBEAT_ACCEPT_STATUSES", DEFAULT_ACCEPT_STATUSES),
+        reject_statuses=configured("RUNTIME_HEARTBEAT_REJECT_STATUSES", DEFAULT_REJECT_STATUSES),
+        accept_stages=configured("RUNTIME_HEARTBEAT_ACCEPT_STAGES", DEFAULT_ACCEPT_STAGES),
+        reject_stages=configured("RUNTIME_HEARTBEAT_REJECT_STAGES", DEFAULT_REJECT_STAGES),
+        allow_errors=_env_bool("RUNTIME_HEARTBEAT_ACCEPT_REPORTS_WITH_ERRORS", False),
+        require_status=_env_bool("RUNTIME_HEARTBEAT_REQUIRE_STATUS", False),
+        execution_gate=_PROFILE.execution_gate,
+        allow_empty_payload=_PROFILE.allow_empty_report_json,
+    )
 
 
 def _is_accepted_report(payload: dict[str, Any]) -> tuple[bool, str]:
-    accepted_statuses = {
-        value.lower()
-        for value in (_split_values(os.environ.get("RUNTIME_HEARTBEAT_ACCEPT_STATUSES")) or DEFAULT_ACCEPT_STATUSES)
-    }
-    reject_statuses = {
-        value.lower()
-        for value in (_split_values(os.environ.get("RUNTIME_HEARTBEAT_REJECT_STATUSES")) or DEFAULT_REJECT_STATUSES)
-    }
-    accepted_stages = {
-        value.upper()
-        for value in (_split_values(os.environ.get("RUNTIME_HEARTBEAT_ACCEPT_STAGES")) or DEFAULT_ACCEPT_STAGES)
-    }
-    reject_stages = {
-        value.upper()
-        for value in (_split_values(os.environ.get("RUNTIME_HEARTBEAT_REJECT_STAGES")) or DEFAULT_REJECT_STAGES)
-    }
-    allow_errors = _env_bool("RUNTIME_HEARTBEAT_ACCEPT_REPORTS_WITH_ERRORS", False)
-
-    status, stage = _report_status(payload)
-    status_key = status.lower()
-    stage_key = stage.upper()
-    errors = _report_errors(payload)
-    notification_failure = _report_notification_failure(payload)
-    if errors and not allow_errors:
-        return False, f"errors={len(errors)} status={status or '-'} stage={stage or '-'}"
-    if notification_failure:
-        return False, notification_failure
-    if status_key in reject_statuses or stage_key in reject_stages:
-        return False, f"rejected status={status or '-'} stage={stage or '-'}"
-    summary = payload.get("summary")
-    execution_status = str(
-        (summary.get("execution_status") if isinstance(summary, dict) else None)
-        or payload.get("execution_status")
-        or ""
-    ).strip().lower()
-    if (
-        execution_status in {"blocked", "error", "failed", "failure"}
-        or execution_status.endswith("_blocked")
-    ):
+    accepted, reason = evaluate_report(payload, _report_policy())
+    if not accepted and reason.startswith("rejected execution_status="):
+        # Keep the historical reason string used by approved-gate routing.
         return False, "rejected inner execution status"
-    if status_key and status_key in accepted_statuses:
-        return True, f"status={status}"
-    if stage_key and stage_key in accepted_stages:
-        return True, f"stage={stage}"
-    if not status_key and not stage_key and not errors and not _env_bool("RUNTIME_HEARTBEAT_REQUIRE_STATUS", False):
-        return True, "report exists"
-    return False, f"unaccepted status={status or '-'} stage={stage or '-'}"
+    return accepted, reason
 
 
 _telegram_secret_project = telegram_secret_project
@@ -351,32 +308,7 @@ _report_execution_status = report_execution_status
 
 def _market_closed_by_calendar(payload: dict[str, Any]) -> bool:
     """Recheck closure across the run; a producer's fail-closed fallback is not proof."""
-    try:
-        import pandas_market_calendars as mcal
-        timezone = ZoneInfo(str(payload.get("market_timezone") or ""))
-        started = _parse_timestamp(payload.get("started_at"), require_timezone=True)
-        finished = _parse_timestamp(payload.get("finished_at"), require_timezone=True)
-        if started is None or finished is None or finished < started:
-            return False
-        calendar = mcal.get_calendar(str(payload.get("market_calendar") or ""))
-        if str(calendar.tz) != str(timezone):
-            return False
-        schedule = calendar.schedule(
-            start_date=started.astimezone(timezone).date(),
-            end_date=finished.astimezone(timezone).date(),
-        )
-        if len(schedule.index) == 0:
-            return True
-        for _day, session in schedule.iterrows():
-            opened = _parse_timestamp(session.get("market_open"), require_timezone=True)
-            closed = _parse_timestamp(session.get("market_close"), require_timezone=True)
-            if opened is None or closed is None or closed <= opened:
-                return False
-            if started < closed and finished >= opened:
-                return False
-        return True
-    except Exception:  # noqa: BLE001 - unreadable calendar must remain visible
-        return False
+    return _market_closed_by_payload(payload)
 
 
 def _is_proven_accepted_report(payload: dict[str, Any], *, now: dt.datetime) -> bool:
@@ -429,87 +361,14 @@ def _is_proven_accepted_report(payload: dict[str, Any], *, now: dt.datetime) -> 
 
 def _is_quiet_report(payload: dict[str, Any], *, now: dt.datetime | None = None) -> bool:
     """Quiet a complete healthy receipt without duplicating the business notification."""
-    if payload.get("errors") != [] or not isinstance(payload.get("errors"), list):
-        return False
-    if _report_errors(payload) or _report_notification_failure(payload):
-        return False
-    started = _parse_timestamp(payload.get("started_at"), require_timezone=True)
-    finished = _parse_timestamp(payload.get("finished_at"), require_timezone=True)
-    if started is None or finished is None or finished < started or (now is not None and finished > now + dt.timedelta(minutes=5)):
-        return False
-    summary = payload.get("summary")
-    diagnostics = payload.get("diagnostics")
-    if not isinstance(summary, dict) or not isinstance(diagnostics, dict):
-        return False
-    for scope in (payload, summary, diagnostics):
-        scope_status = str(scope.get("status") or "").strip().lower()
-        scope_stage = str(scope.get("stage") or "").strip().upper()
-        if scope_status and scope_status not in {"ok", "success", "completed", "no_action", "skipped"}:
-            return False
-        if scope_stage == "FUNDING_BLOCKED" or (scope_stage and scope_stage not in DEFAULT_ACCEPT_STAGES):
-            return False
-        if any(scope.get(key) for key in (
-            "pending_reconciliation", "reconciliation_required", "execution_blocked",
-            "plugin_error", "persistence_error", "report_persistence_error", "notification_error",
-        )):
-            return False
-        for key in ("orders_submitted_count", "orders_pending_count", "orders_filled_count", "orders_partially_filled_count"):
-            if key in scope and (type(scope[key]) is not int or scope[key] < 0):
-                return False
-        execution_status = str(scope.get("execution_status") or "").strip().lower()
-        if execution_status == "dry_run" and payload.get("dry_run") is not True:
-            return False
-        if execution_status and execution_status not in {"no_op", "no_action", "completed", "dry_run_completed", "dry_run", "executed", "submitted", "broker_acknowledged", "partially_filled", "pending"}:
-            return False
-    if "execution_receipt" in payload:
-        try:
-            receipt = validate_execution_receipt(payload["execution_receipt"])
-        except (ValueError, TypeError):
-            return False
-        if (
-            receipt["outcome"] in {"reconciliation_required", "failed", "risk_blocked"}
-            or receipt["strategy_profile"] != payload.get("strategy_profile")
-            or receipt["platform"] != {"interactive_brokers": "ibkr", "charles_schwab": "schwab"}.get(payload.get("platform"), payload.get("platform"))
-        ):
-            return False
-    status, _stage = _report_status(payload)
-    if status.lower() == "skipped":
-        runtime_target = payload.get("runtime_target")
-        closure_payload = dict(payload)
-        for key in ("market", "market_calendar", "market_timezone"):
-            nested = runtime_target.get(key) if isinstance(runtime_target, dict) else None
-            if payload.get(key) and nested and payload[key] != nested:
-                return False
-            closure_payload[key] = payload.get(key) or nested
-        if diagnostics.get("skip_reason") != "market_closed":
-            return False
-        for scope in (payload, summary, diagnostics):
-            if any(scope.get(key) for key in (
-                "orders_submitted", "submitted_orders", "orders_pending", "orders_filled",
-                "orders_partially_filled", "option_orders_submitted", "option_orders_pending",
-                "option_orders_filled", "option_orders_partially_filled",
-            )):
-                return False
-            if any(scope.get(key, 0) != 0 for key in (
-                "orders_submitted_count", "orders_pending_count", "orders_filled_count", "orders_partially_filled_count",
-            )):
-                return False
-            if str(scope.get("execution_status") or "").lower() not in {"", "no_op", "no_action"}:
-                return False
-        if "execution_receipt" in payload and receipt["outcome"] not in {"not_due", "no_action", "no_signal", "no_rebalance"}:
-            return False
-        if not closure_payload.get("market") or not closure_payload.get("market_calendar"):
-            return False
-        try:
-            ZoneInfo(str(closure_payload.get("market_timezone") or ""))
-        except (ValueError, ZoneInfoNotFoundError):
-            return False
-        return _market_closed_by_calendar(closure_payload)
-    return (
-        status.lower() in {"ok", "success", "completed", "no_action"}
-        and (str(summary.get("execution_status") or "").lower() in {"no_op", "no_action", "completed", "dry_run_completed", "dry_run", "executed", "submitted", "broker_acknowledged", "partially_filled", "pending"} or (not summary.get("execution_status") and "execution_receipt" in payload))
-        and type(summary.get("orders_submitted_count")) is int
-        and summary["orders_submitted_count"] >= 0
+    return is_quiet_report(
+        payload,
+        now=now,
+        count_key=_PROFILE.quiet_count_key,
+        execution_statuses=QUIET_EXECUTION_STATUSES,
+        allow_dry_run=_PROFILE.quiet_allow_dry_run,
+        allow_receipt_only=_PROFILE.quiet_allow_receipt_only,
+        market_closed_checker=_market_closed_by_calendar,
     )
 
 
