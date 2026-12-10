@@ -684,9 +684,7 @@ def apply_combined_scale_to_allocation_targets(
     combined_scale: float | None,
 ) -> dict[str, Any]:
     """Shrink allocation targets by admission combined_scale; omit when scale missing."""
-    return _qpk_apply_combined_scale(
-        targets=allocation, combined_scale=combined_scale, allocation=True
-    )
+    return _qpk_apply_combined_scale(allocation, combined_scale=combined_scale)
 
 
 _ATTENTION_PLATFORM = "schwab"
