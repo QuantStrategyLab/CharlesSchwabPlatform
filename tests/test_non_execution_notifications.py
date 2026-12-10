@@ -587,3 +587,96 @@ def test_real_explicit_pause_report_requires_digest_coverage_and_persists_canoni
     assert saved["runs"][0]["execution_status"] == "not_run"
     assert saved["runs"][0]["reason_code"] == "paused"
     assert saved["runs"][0]["notification_events"] == []
+
+
+def test_emit_completed_candidates_retains_control_plane_paused_dry_run_report(candidate_store):
+    """Completed-window archive export must retain scheduled /run control_plane_paused reports."""
+    from charles_schwab_platform.application.runtime_control_client import RuntimeControlDecision
+    from charles_schwab_platform.application.runtime_report_summary import build_control_plane_paused_summary
+
+    _, _, _, base = candidate_store
+    window_time = datetime(2026, 12, 9, 20, 45, 15, tzinfo=timezone.utc)
+    export_now = datetime(2026, 12, 10, 10, 30, 0, tzinfo=timezone.utc)
+    decision = RuntimeControlDecision(
+        configured=True, ok=True, found=True,
+        observation_role="paused", execution_mode="paused",
+        strategy_profile="core", trading_enabled=False,
+        risk_tier=None, revision=1, reason="control_plane_paused",
+    )
+    paused_rep = {
+        "schema_version": "runtime_report.v1",
+        "platform": "schwab",
+        "strategy_profile": "core",
+        "service_name": "test-service",
+        "runtime_target": deepcopy(TARGET),
+        "dry_run": True,
+        "run_id": "scheduled-paused-run",
+        "started_at": window_time.isoformat(),
+        "finished_at": (window_time + timedelta(seconds=1)).isoformat(),
+        "status": "ok",
+        "errors": [],
+        "summary": build_control_plane_paused_summary(),
+        "diagnostics": {
+            "runtime_control": decision.to_diagnostics(),
+            "skip_reason": "control_plane_paused",
+        },
+    }
+    precheck_rep = {
+        "schema_version": "runtime_report.v1",
+        "platform": "schwab",
+        "strategy_profile": "core",
+        "service_name": "test-service",
+        "runtime_target": deepcopy(TARGET),
+        "dry_run": True,
+        "run_id": "precheck-dry-run",
+        "started_at": (window_time - timedelta(hours=6)).isoformat(),
+        "finished_at": (window_time - timedelta(hours=6) + timedelta(seconds=1)).isoformat(),
+        "status": "ok",
+        "errors": [],
+        "summary": {"execution_status": "no_op", "result": "no_op"},
+        "diagnostics": {},
+    }
+    archive_files = {
+        "gs://example-bucket/reports/charles_schwab/core/2026-12/20261209T204515Z.json": paused_rep,
+        "gs://example-bucket/reports/charles_schwab/core/2026-12/20261209T144505Z.json": precheck_rep,
+    }
+    uploaded_payloads: dict[str, dict] = {}
+    env = {
+        **base,
+        "RUNTIME_TARGET_ENABLED": "true",
+        "SCHWAB_UNIFIED_NOTIFICATION_ENABLED": "true",
+        "RUNTIME_TARGET_JSON": json.dumps(TARGET),
+        "EXECUTION_REPORT_GCS_URI": "gs://example-bucket/reports",
+        "DIGEST_CANDIDATES_GCS_URI": "gs://example-bucket/candidates",
+        "DIGEST_OPAQUE_ACCOUNT_UID": "opaque-test",
+        "DIGEST_TARGET_ID": "target-test",
+        "DIGEST_STORE_TARGET": "primary-live",
+        "DIGEST_NOTIFICATION_SCHEDULE_JSON": json.dumps(
+            {"scheduler": {"main_time": "45 15 * * 1-5", "timezone": "America/New_York"}}
+        ),
+    }
+
+    def fake_read(args):
+        if args[0] == "ls":
+            return [
+                {"url": uri, "metadata": {"updated": rep["finished_at"]}}
+                for uri, rep in sorted(archive_files.items())
+            ]
+        return archive_files[args[-1]]
+
+    result = unified.emit_completed_candidates(
+        env,
+        now=export_now,
+        read=fake_read,
+        upload=lambda uri, body: uploaded_payloads.setdefault(uri, json.loads(body)) or True,
+    )
+    assert result["uploaded"] is True
+    assert len(uploaded_payloads) == 1
+    exported = next(iter(uploaded_payloads.values()))
+    assert len(exported["runs"]) == 1
+    row = exported["runs"][0]
+    assert row["source_run_id"] == "scheduled-paused-run"
+    assert row["actually_ran"] is False
+    assert row["status"] == "ok"
+    assert row["execution_status"] == "not_run"
+    assert row["reason_code"] == "paused"
