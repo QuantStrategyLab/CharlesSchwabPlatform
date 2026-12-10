@@ -12,8 +12,12 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from types import SimpleNamespace
 from typing import Any
 
+from quant_platform_kit.cloud import _runtime_guard_checks as checks
+from quant_platform_kit.cloud import cloud_run_runtime_guard as shared
+from quant_platform_kit.cloud._runtime_guard_checks import RuntimeGuardProfile
 from quant_platform_kit.common.operational_notification_localization import (
     format_operational_alert,
     operational_notification_text,
@@ -26,49 +30,49 @@ except ModuleNotFoundError:  # executed as `python scripts/cloud_run_runtime_gua
     import runtime_guard_alert_dedupe as alert_dedupe  # type: ignore[no-redef]
 
 
-ERROR_SEVERITIES = {"ERROR", "CRITICAL", "ALERT", "EMERGENCY"}
-FAILURE_WORDS = (
-    "DEADLINE_EXCEEDED",
-    "INTERNAL_ERROR",
-    "PERMISSION_DENIED",
-    "UNAUTHENTICATED",
-    "URL_ERROR",
-    "URL_UNREACHABLE",
+PROFILE = RuntimeGuardProfile(
+    alert_name="Cloud Run",
+    alert_name_from_env=True,
+    include_project_in_alert_context=True,
+    verbose_gcloud_errors=True,
+    disable_link_preview=False,
+    success_line_style="services",
+    ignore_active_lkg_reconcile_gates=True,
 )
-SCHEDULER_CLOUD_RUN_DEDUP_SECONDS = 120
-DEFAULT_LOG_QUERY_MAX_ATTEMPTS = 3
-DEFAULT_LOG_QUERY_RETRY_SECONDS = 1.0
-_RETRYABLE_LOG_QUERY_MARKERS = (
-    "http 429",
-    "http 500",
-    "http 502",
-    "http 503",
-    "http 504",
-    '"code": 429',
-    '"code": 500',
-    '"code": 502',
-    '"code": 503',
-    '"code": 504',
-    "internal error",
-    "unavailable",
-    "timed out",
-    "network connectivity",
-    "connection reset",
-    "rate limit",
-)
+
+ERROR_SEVERITIES = set(checks.ERROR_SEVERITIES)
+FAILURE_WORDS = checks.FAILURE_WORDS
+SCHEDULER_CLOUD_RUN_DEDUP_SECONDS = checks.SCHEDULER_CLOUD_RUN_DEDUP_SECONDS
+DEFAULT_LOG_QUERY_MAX_ATTEMPTS = checks.DEFAULT_LOG_QUERY_MAX_ATTEMPTS
+DEFAULT_LOG_QUERY_RETRY_SECONDS = checks.DEFAULT_LOG_QUERY_RETRY_SECONDS
+_RETRYABLE_LOG_QUERY_MARKERS = checks.RETRYABLE_LOG_QUERY_MARKERS
+
+_scheduler_job_pattern_for_services = checks.scheduler_job_pattern_for_services
+_scheduler_job_names = checks.scheduler_job_names
+_job_matches_service = checks.job_matches_service
+_entry_job_name = checks.entry_job_name
+_scheduler_entry_since = checks.scheduler_entry_since
+_is_duplicate_scheduler_failure = checks.is_duplicate_scheduler_failure
+_is_retryable_log_query_error = checks.is_retryable_log_query_error
+_parse_timestamp = checks.parse_timestamp
+_format_timestamp = checks.format_timestamp
+_target_field = checks.target_field
+_runtime_target = checks.runtime_target
+_coerce_bool = checks.coerce_bool
+_target_enabled = checks.target_enabled
+_target_service_names = checks.target_service_names
+_status = checks.entry_status
+_entry_text = checks.entry_text
+_request_path = checks.request_path
+_is_success = checks.is_success
 
 
 def _split_values(raw: str | None) -> list[str]:
-    if not raw:
-        return []
-    return [part.strip() for part in re.split(r"[,;\n]+", raw) if part.strip()]
+    return checks.split_values(raw)
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
-    value = (os.environ.get(name) or "").strip().lower()
-    if not value:
-        return default
-    return value in {"1", "true", "yes", "y", "on"}
+    return checks.env_bool(os.environ, name, default)
 
 
 def _notification_locale() -> str:
@@ -80,55 +84,13 @@ def _notice(key: str, /, **values: object) -> str:
 
 
 def _load_services() -> list[str]:
-    services = []
-    enabled_target_services = []
-    disabled_target_services = []
-    for name in (
-        "RUNTIME_GUARD_CLOUD_RUN_SERVICES",
-        "CLOUD_RUN_SERVICES",
-        "CLOUD_RUN_SERVICE",
-    ):
-        services.extend(_split_values(os.environ.get(name)))
-
-    raw_targets = (os.environ.get("CLOUD_RUN_SERVICE_TARGETS_JSON") or "").strip()
-    if raw_targets:
-        try:
-            payload = json.loads(raw_targets)
-            defaults = payload.get("defaults") if isinstance(payload, dict) else {}
-            defaults = defaults if isinstance(defaults, dict) else {}
-            targets = payload.get("targets") if isinstance(payload, dict) else payload
-            if isinstance(targets, list):
-                for target in targets:
-                    if not isinstance(target, dict):
-                        continue
-                    target_services = _target_service_names(target, defaults)
-                    if _target_enabled(target, defaults):
-                        enabled_target_services.extend(target_services)
-                    else:
-                        disabled_target_services.extend(target_services)
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(f"CLOUD_RUN_SERVICE_TARGETS_JSON is invalid: {exc}") from exc
-
-    services.extend(enabled_target_services)
-    disabled = set(disabled_target_services) - set(enabled_target_services)
-    seen = set()
-    unique = []
-    for service in services:
-        if service not in seen and service not in disabled:
-            seen.add(service)
-            unique.append(service)
-    return unique
+    return checks.load_services(os.environ, PROFILE)
 
 
 def _cloud_run_log_filter(service: str, since_text: str, region: str = "") -> str:
-    parts = [
-        'resource.type="cloud_run_revision"',
-        f'resource.labels.service_name="{service}"',
-        f'timestamp >= "{since_text}"',
-    ]
-    if region:
-        parts.append(f'resource.labels.location="{region}"')
-    return " AND ".join(parts)
+    return checks.cloud_run_log_filter(
+        service, since_text, region, timestamp_last=PROFILE.timestamp_filter_last
+    )
 
 
 def _service_job_aliases(service: str) -> list[str]:
@@ -139,76 +101,6 @@ def _service_job_aliases(service: str) -> list[str]:
     if service_name.endswith("-service"):
         aliases.append(service_name.removesuffix("-service"))
     return list(dict.fromkeys(aliases))
-
-
-def _scheduler_job_pattern_for_services(services: list[str]) -> str:
-    candidates: list[str] = []
-    for service in services:
-        candidates.extend(_scheduler_job_names(service))
-    unique = list(dict.fromkeys(candidates))
-    if not unique:
-        return ""
-    return r"^(?:" + "|".join(re.escape(candidate) for candidate in unique) + r")\Z"
-
-
-def _scheduler_job_names(service: str) -> list[str]:
-    names = []
-    for alias in _service_job_aliases(service):
-        names.extend(
-            (
-                f"{alias}-scheduler",
-                f"{alias}-probe-scheduler",
-                f"{alias}-precheck-scheduler",
-            )
-        )
-    return list(dict.fromkeys(names))
-
-
-def _job_matches_service(job_name: str, service: str) -> bool:
-    normalized = str(job_name or "").strip().rsplit("/", 1)[-1]
-    return normalized in _scheduler_job_names(service)
-
-
-def _entry_job_name(entry: dict[str, Any]) -> str:
-    labels = _labels(entry)
-    return str(labels.get("job_id") or labels.get("job_name") or "")
-
-
-def _scheduler_entry_since(
-    entry: dict[str, Any],
-    service_since_by_name: dict[str, dt.datetime],
-    fallback: dt.datetime,
-) -> dt.datetime:
-    job_name = _entry_job_name(entry)
-    matches = [
-        service_since
-        for service, service_since in service_since_by_name.items()
-        if _job_matches_service(job_name, service)
-    ]
-    return max(matches) if matches else fallback
-
-
-def _is_duplicate_scheduler_failure(
-    entry: dict[str, Any],
-    cloud_run_failures_by_service: dict[str, list[dict[str, Any]]],
-) -> bool:
-    scheduler_timestamp = _parse_timestamp(entry.get("timestamp"))
-    job_name = _entry_job_name(entry)
-    if scheduler_timestamp is None or not job_name:
-        return False
-
-    tolerance = dt.timedelta(seconds=SCHEDULER_CLOUD_RUN_DEDUP_SECONDS)
-    for service, failures in cloud_run_failures_by_service.items():
-        if not _job_matches_service(job_name, service):
-            continue
-        for failure in failures:
-            cloud_run_timestamp = _parse_timestamp(failure.get("timestamp"))
-            if (
-                cloud_run_timestamp is not None
-                and abs(scheduler_timestamp - cloud_run_timestamp) <= tolerance
-            ):
-                return True
-    return False
 
 
 def _services_without_success(
@@ -228,109 +120,20 @@ def _run_gcloud(args: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def _run_gcloud_json(args: list[str], context: str) -> Any:
-    result = _run_gcloud(args)
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip()
-        raise RuntimeError(detail or f"gcloud {context} failed")
-    if not result.stdout.strip():
-        return None
-    try:
-        return json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"gcloud {context} returned invalid JSON: {exc}") from exc
+    return shared._run_gcloud_json(args, context, _run_gcloud)
 
 
 def _log_query_retry_config() -> tuple[int, float]:
-    try:
-        attempts = int(
-            os.environ.get("RUNTIME_GUARD_LOG_QUERY_MAX_ATTEMPTS")
-            or DEFAULT_LOG_QUERY_MAX_ATTEMPTS
-        )
-    except ValueError:
-        attempts = DEFAULT_LOG_QUERY_MAX_ATTEMPTS
-    try:
-        retry_seconds = float(
-            os.environ.get("RUNTIME_GUARD_LOG_QUERY_RETRY_SECONDS")
-            or DEFAULT_LOG_QUERY_RETRY_SECONDS
-        )
-    except ValueError:
-        retry_seconds = DEFAULT_LOG_QUERY_RETRY_SECONDS
-    return max(1, min(attempts, 5)), max(0.0, min(retry_seconds, 10.0))
-
-
-def _is_retryable_log_query_error(detail: str) -> bool:
-    normalized = detail.lower()
-    if "403" in normalized or "permission_denied" in normalized:
-        return False
-    return any(marker in normalized for marker in _RETRYABLE_LOG_QUERY_MARKERS)
+    return checks.log_query_retry_config(os.environ)
 
 
 def _run_gcloud_logging(project: str, log_filter: str, limit: int) -> list[dict[str, Any]]:
-    command = [
-        "gcloud",
-        "logging",
-        "read",
-        log_filter,
-        "--project",
-        project,
-        "--format=json",
-        f"--limit={limit}",
-    ]
-    max_attempts, retry_seconds = _log_query_retry_config()
-    last_detail = ""
-    for attempt in range(1, max_attempts + 1):
-        result = _run_gcloud(command)
-        if result.returncode == 0:
-            if not result.stdout.strip():
-                return []
-            try:
-                payload = json.loads(result.stdout)
-            except json.JSONDecodeError as exc:
-                raise RuntimeError(f"gcloud returned invalid JSON: {exc}") from exc
-            return payload if isinstance(payload, list) else []
-        last_detail = (result.stderr or result.stdout or "").strip()
-        if attempt >= max_attempts or not _is_retryable_log_query_error(last_detail):
-            break
-        time.sleep(retry_seconds * attempt)
-    suffix = f" after {max_attempts} attempt(s)" if max_attempts > 1 else ""
-    raise RuntimeError((last_detail or "gcloud logging read failed") + suffix)
-
-
-def _parse_timestamp(value: Any) -> dt.datetime | None:
-    if not value:
-        return None
-    text = str(value).strip()
-    if not text:
-        return None
-    if text.endswith("Z"):
-        text = f"{text[:-1]}+00:00"
-    try:
-        parsed = dt.datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
-    return parsed.astimezone(dt.timezone.utc)
-
-
-def _format_timestamp(value: dt.datetime) -> str:
-    return value.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    settings = SimpleNamespace(project=project, log_limit=limit)
+    return shared._run_logging(settings, log_filter, os.environ, _run_gcloud, time.sleep)
 
 
 def _target_configuration() -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    raw_targets = (os.environ.get("CLOUD_RUN_SERVICE_TARGETS_JSON") or "").strip()
-    if not raw_targets:
-        return [], {}
-    try:
-        payload = json.loads(raw_targets)
-    except json.JSONDecodeError:
-        return [], {}
-    defaults = payload.get("defaults") if isinstance(payload, dict) else {}
-    defaults = defaults if isinstance(defaults, dict) else {}
-    targets = payload.get("targets") if isinstance(payload, dict) else payload
-    if not isinstance(targets, list):
-        return [], defaults
-    return [target for target in targets if isinstance(target, dict)], defaults
+    return checks.target_configuration(os.environ)
 
 
 def _target_payloads() -> list[dict[str, Any]]:
@@ -338,161 +141,14 @@ def _target_payloads() -> list[dict[str, Any]]:
     return targets
 
 
-def _target_field(
-    target: dict[str, Any],
-    defaults: dict[str, Any],
-    *names: str,
-) -> Any:
-    target_env = target.get("env") if isinstance(target.get("env"), dict) else {}
-    defaults_env = defaults.get("env") if isinstance(defaults.get("env"), dict) else {}
-    for source in (target, target_env, defaults, defaults_env):
-        for name in names:
-            if name in source:
-                return source[name]
-    return None
-
-
-def _runtime_target(
-    target: dict[str, Any],
-    defaults: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    runtime_target = _target_field(
-        target,
-        defaults or {},
-        "runtime_target",
-        "runtime_target_json",
-    )
-    if isinstance(runtime_target, str):
-        try:
-            runtime_target = json.loads(runtime_target)
-        except json.JSONDecodeError:
-            runtime_target = {}
-    return runtime_target if isinstance(runtime_target, dict) else {}
-
-
-def _coerce_bool(value: Any, default: bool) -> bool:
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    text = str(value).strip().lower()
-    if not text:
-        return default
-    return text in {"1", "true", "yes", "y", "on"}
-
-
-def _target_enabled(
-    target: dict[str, Any],
-    defaults: dict[str, Any] | None = None,
-) -> bool:
-    defaults = defaults or {}
-    runtime_target = _runtime_target(target, defaults)
-    value = _target_field(
-        target,
-        defaults,
-        "runtime_target_enabled",
-        "RUNTIME_TARGET_ENABLED",
-    )
-    if value is not None:
-        return _coerce_bool(value, True)
-    for key in ("runtime_target_enabled", "RUNTIME_TARGET_ENABLED"):
-        if key in runtime_target:
-            return _coerce_bool(runtime_target.get(key), True)
-    return True
-
-
-def _target_service_names(
-    target: dict[str, Any],
-    defaults: dict[str, Any] | None = None,
-) -> list[str]:
-    defaults = defaults or {}
-    runtime_target = _runtime_target(target, defaults)
-    value = _target_field(
-        target,
-        defaults,
-        "service",
-        "service_name",
-        "cloud_run_service",
-    )
-    if value is None:
-        for key in ("service", "service_name", "cloud_run_service"):
-            if runtime_target.get(key):
-                value = runtime_target[key]
-                break
-    if value:
-        return _split_values(str(value))
-    return []
-
-
 def _region_for_service(service: str) -> str:
-    targets, defaults = _target_configuration()
-    for target in targets:
-        if service not in _target_service_names(target, defaults):
-            continue
-        runtime_target = _runtime_target(target, defaults)
-        for key in ("region", "cloud_run_region", "location"):
-            value = _target_field(target, defaults, key) or runtime_target.get(key)
-            if value:
-                return str(value).strip()
-    return (
-        os.environ.get("RUNTIME_GUARD_CLOUD_RUN_REGION")
-        or os.environ.get("CLOUD_RUN_REGION")
-        or os.environ.get("CLOUD_RUN_LOCATION")
-        or os.environ.get("GOOGLE_CLOUD_REGION")
-        or ""
-    ).strip()
+    return checks.region_for_service(service, os.environ, PROFILE)
 
 
 def _latest_ready_revision_started_at(project: str, service: str) -> dt.datetime | None:
-    region = _region_for_service(service)
-    if not region:
-        return None
-
-    service_payload = _run_gcloud_json(
-        [
-            "gcloud",
-            "run",
-            "services",
-            "describe",
-            service,
-            "--project",
-            project,
-            "--region",
-            region,
-            "--format=json",
-        ],
-        f"run services describe {service}",
+    return shared._revision_started_at(
+        project, service, _region_for_service(service), _run_gcloud
     )
-    if not isinstance(service_payload, dict):
-        return None
-    status = service_payload.get("status") or {}
-    if not isinstance(status, dict):
-        return None
-    revision = str(status.get("latestReadyRevisionName") or "").strip()
-    if not revision:
-        return None
-
-    revision_payload = _run_gcloud_json(
-        [
-            "gcloud",
-            "run",
-            "revisions",
-            "describe",
-            revision,
-            "--project",
-            project,
-            "--region",
-            region,
-            "--format=json",
-        ],
-        f"run revisions describe {revision}",
-    )
-    if not isinstance(revision_payload, dict):
-        return None
-    metadata = revision_payload.get("metadata") or {}
-    if not isinstance(metadata, dict):
-        return None
-    return _parse_timestamp(metadata.get("creationTimestamp"))
 
 
 def _cloud_run_log_since(project: str, service: str, fallback: dt.datetime) -> dt.datetime:
@@ -509,88 +165,22 @@ def _cloud_run_log_since(project: str, service: str, fallback: dt.datetime) -> d
     return fallback
 
 
-def _status(entry: dict[str, Any]) -> int | None:
-    value = (entry.get("httpRequest") or {}).get("status")
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _entry_text(entry: dict[str, Any]) -> str:
-    chunks = []
-    for key in ("textPayload", "message"):
-        value = entry.get(key)
-        if value:
-            chunks.append(str(value))
-    for key in ("jsonPayload", "protoPayload"):
-        value = entry.get(key)
-        if value:
-            chunks.append(json.dumps(value, sort_keys=True))
-    return " ".join(chunks)
-
-
-def _request_path(entry: dict[str, Any]) -> str:
-    request_url = str((entry.get("httpRequest") or {}).get("requestUrl") or "").strip()
-    if not request_url:
-        return ""
-    return urllib.parse.urlparse(request_url).path
-
-
 def _is_ignorable_monitor_dispatch_capacity_warning(entry: dict[str, Any]) -> bool:
-    if not _env_bool("RUNTIME_GUARD_IGNORE_MONITOR_DISPATCH_CAPACITY_WARNINGS", True):
-        return False
-    return (
-        _status(entry) == 429
-        and _request_path(entry) == "/monitor-dispatch"
-        and "NO AVAILABLE INSTANCE" in _entry_text(entry).upper()
-    )
+    return checks.is_ignorable_monitor_dispatch_capacity_warning(entry, os.environ)
 
 
 def _live_continuity_state_from_runtime_target() -> str:
-    raw = (os.environ.get("RUNTIME_TARGET_JSON") or "").strip()
-    if not raw:
-        return ""
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError:
-        return ""
-    if not isinstance(payload, dict):
-        return ""
-    continuity = payload.get("live_continuity")
-    if not isinstance(continuity, dict):
-        return ""
-    return str(continuity.get("state") or "").strip()
+    return checks.live_continuity_state(os.environ)
 
 
 def _is_ignorable_active_lkg_reconcile_gate_reject(entry: dict[str, Any]) -> bool:
     if not _env_bool("RUNTIME_GUARD_IGNORE_ACTIVE_LKG_RECONCILE_GATE_REJECTS", False):
         return False
-    if not _env_bool("RUNTIME_TARGET_ENABLED", False):
-        return False
-    if _live_continuity_state_from_runtime_target() != "ACTIVE_LKG":
-        return False
-    return _status(entry) == 503 and _request_path(entry) == "/reconcile"
+    return checks.is_ignorable_active_lkg_reconcile_gate_reject(entry, os.environ)
 
 
 def _is_failure(entry: dict[str, Any]) -> bool:
-    if _is_ignorable_monitor_dispatch_capacity_warning(entry):
-        return False
-    if _is_ignorable_active_lkg_reconcile_gate_reject(entry):
-        return False
-    severity = str(entry.get("severity") or "").upper()
-    status = _status(entry)
-    text = _entry_text(entry).upper()
-    return (
-        severity in ERROR_SEVERITIES
-        or (status is not None and status >= 400)
-        or any(word in text for word in FAILURE_WORDS)
-    )
-
-
-def _is_success(entry: dict[str, Any]) -> bool:
-    status = _status(entry)
-    return status is not None and 200 <= status < 400
+    return checks.is_failure(entry, os.environ, PROFILE)
 
 
 def _labels(entry: dict[str, Any]) -> dict[str, Any]:
