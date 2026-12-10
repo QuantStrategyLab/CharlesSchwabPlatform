@@ -1844,3 +1844,45 @@ class Fuse2ReadbackSchwabTests(unittest.TestCase):
             )
             self.assertEqual(result["sent"], 1, f"HALT dry-run suppressed for {admission.reason_codes}")
             self.assertEqual(len(sent), 1)
+
+    def test_new_risk_buy_prohibited_fails_closed_on_none_and_malformed_result(self) -> None:
+        from types import SimpleNamespace
+
+        from quant_platform_kit.risk.account_new_risk_gate import (
+            NewRiskAdmissionResult,
+            NewRiskDisposition,
+        )
+
+        from charles_schwab_platform.application.account_new_risk_gate_support import (
+            new_risk_buy_prohibited,
+        )
+
+        for bad_result in (None, SimpleNamespace()):
+            with self.assertRaises(AttributeError):
+                new_risk_buy_prohibited(bad_result)  # type: ignore[arg-type]
+
+        prohibited = NewRiskAdmissionResult(
+            disposition=NewRiskDisposition.NEW_RISK_PROHIBITED,
+            reason_codes=("TEST",),
+        )
+        self.assertTrue(new_risk_buy_prohibited(result=prohibited))
+
+    def test_apply_combined_scale_to_allocation_targets_wrapper(self) -> None:
+        from charles_schwab_platform.application.account_new_risk_gate_support import (
+            apply_combined_scale_to_allocation_targets,
+        )
+
+        scaled = apply_combined_scale_to_allocation_targets(
+            {"targets": {"SPY": 0.5, "QQQ": 0.25}, "strategy": "demo"},
+            0.5,
+        )
+        self.assertEqual(scaled["strategy"], "demo")
+        self.assertAlmostEqual(scaled["targets"]["SPY"], 0.25)
+        self.assertAlmostEqual(scaled["targets"]["QQQ"], 0.125)
+
+        self.assertEqual(apply_combined_scale_to_allocation_targets({}, 0.5), {"targets": {}})
+        self.assertEqual(apply_combined_scale_to_allocation_targets(None, 0.5), {"targets": {}})
+        self.assertEqual(
+            apply_combined_scale_to_allocation_targets({"targets": {"SPY": 0.5}}, None),
+            {"targets": {"SPY": 0.5}},
+        )
