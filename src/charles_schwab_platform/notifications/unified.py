@@ -15,14 +15,17 @@ from contextvars import ContextVar
 from dataclasses import replace
 from datetime import datetime, timezone
 
+from quant_platform_kit.notifications.archive_backfill import (
+    extract_order_execution_digest,
+    validate_runtime_target,
+)
 from quant_platform_kit.notifications.ordered_store import OrderedMarkerStore, StaleObservation
 
 from .digest_snapshot.digest_candidates import project_reports
 from .digest_snapshot.digest_routing import defer_routine_cycle_to_digest
 from .digest_snapshot.unified_contract import (
-    CandidatePersistenceError, IncidentTracker, NotificationEvent,
-    order_identity_digest, route_notification_event,
-    sgt_business_window, unified_notification_enabled,
+    CandidatePersistenceError, IncidentTracker, NotificationEvent, order_identity_digest,
+    route_notification_event, sgt_business_window, unified_notification_enabled,
 )
 
 FLAG = "SCHWAB_UNIFIED_NOTIFICATION_ENABLED"
@@ -241,6 +244,22 @@ def _accepted_order_identity_missing(orders) -> bool:
     return False
 
 
+def _order_execution_digest(orders):
+    """Delegate hashing to QPK while preserving Schwab's identity precedence.
+
+    Schwab has always accepted either ``broker_order_id`` or ``order_id`` and
+    required an identity on every order. Normalising each order to the QPK
+    ``broker_order_id`` slot keeps that contract and leaves the all-identities
+    rule and digest construction in the shared helper.
+    """
+    prepared = [
+        {"broker_order_id": order.get("broker_order_id") or order.get("order_id") or None}
+        if isinstance(order, dict) else None
+        for order in orders
+    ]
+    return extract_order_execution_digest({"orders_submitted": prepared})
+
+
 def _legacy_with_reason(legacy, reason):
     """Call the legacy sender with a reason when it can accept one.
 
@@ -445,8 +464,7 @@ def publish_cycle(result, *, config, legacy, coverage_failure=None):
         kind = "routine_cycle"
     else:
         kind = "real_error"
-    identities = [str(order.get("broker_order_id") or order.get("order_id") or "") if isinstance(order, dict) else "" for order in orders]
-    digest = order_identity_digest(json.dumps(sorted(identities))) if identities and all(identities) else None
+    digest = _order_execution_digest(orders)
     if kind == "order_status_unknown" and digest:
         reason += ":" + digest
     event = event_for(kind, profile=config.strategy_profile, reason=reason,
@@ -878,6 +896,8 @@ def persist_completed_report(report, *, env=None, store=None):
         target = json.loads(env.get("RUNTIME_TARGET_JSON") or "{}")
         if target.get("platform_id") == "charles_schwab":
             target["platform_id"] = "schwab"
+        # Fail closed on an incomplete protected target before projection.
+        validate_runtime_target(target, require_live_only=True)
         payload = _project_runs([report], expected_target=target,
             opaque_account_uid=env.get("DIGEST_OPAQUE_ACCOUNT_UID", ""),
             target_id=env.get("DIGEST_TARGET_ID", ""), now=datetime.now(timezone.utc))
@@ -991,7 +1011,7 @@ def _receipt_event(report, kind, reason):
     matches = []
     for binding in bindings:
         target = json.loads(str(binding.get("RUNTIME_TARGET_JSON") or "{}"))
-        if all(key in target and source_target.get(key) == target[key] for key in keys):
+        if isinstance(target, dict) and all(key in target and source_target.get(key) == target[key] for key in keys):
             matches.append(binding)
     if len(matches) != 1:
         raise ValueError("notification_receipt_binding_unknown")

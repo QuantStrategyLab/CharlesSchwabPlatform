@@ -230,3 +230,41 @@ def test_delivery_requires_sender_receipt_and_uncertain_ack_is_not_retried(respo
     assert calls == ["send"]
     assert marker["delivery_status"] == ("delivered" if delivered else "uncertain")
     assert marker["receipt_id"] == (response["receipt_id"] if delivered else None)
+
+
+
+def test_order_execution_digest_qpk_parity_and_persist_completed_report_target_guard():
+    import json
+    from charles_schwab_platform.notifications.unified import (
+        _order_execution_digest,
+        order_identity_digest,
+        persist_completed_report,
+    )
+
+    assert _order_execution_digest([]) is None
+    assert _order_execution_digest([{"broker_order_id": "ord-2"}, {"order_id": ""}]) is None
+    assert _order_execution_digest([{"broker_order_id": "ord-2"}, "not-a-dict"]) is None
+    expected = order_identity_digest(json.dumps(sorted(["101", "ord-2"])))
+    assert _order_execution_digest([
+        {"broker_order_id": "ord-2", "order_id": "ignored"},
+        {"order_id": 101},
+    ]) == expected
+
+    # Malformed or dry-run-only target must fail closed (returns False, never writes).
+    assert persist_completed_report(
+        {"runtime_target": {}},
+        env={"RUNTIME_TARGET_ENABLED": "true", "RUNTIME_TARGET_JSON": "{}"},
+    ) is False
+    dry_target = {
+        "platform_id": "schwab",
+        "strategy_profile": "core",
+        "service_name": "synthetic-svc",
+        "account_scope": "paper",
+        "account_selector": ["acc-synthetic-1"],
+        "deployment_selector": "primary",
+        "dry_run_only": True,
+    }
+    assert persist_completed_report(
+        {"runtime_target": dry_target},
+        env={"RUNTIME_TARGET_ENABLED": "true", "RUNTIME_TARGET_JSON": json.dumps(dry_target)},
+    ) is False
