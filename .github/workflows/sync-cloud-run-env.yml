@@ -56,10 +56,10 @@ permissions:
   contents: read
 
 env:
-  GCP_PROJECT_ID: charlesschwabquant
-  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: schwab-platform-deploy@charlesschwabquant.iam.gserviceaccount.com
-  GCP_RUNTIME_SERVICE_ACCOUNT: schwab-platform-runtime@charlesschwabquant.iam.gserviceaccount.com
-  GCP_SCHEDULER_SERVICE_ACCOUNT: schwab-platform-scheduler@charlesschwabquant.iam.gserviceaccount.com
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ secrets.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
+  GCP_RUNTIME_SERVICE_ACCOUNT: ${{ secrets.GCP_RUNTIME_SERVICE_ACCOUNT }}
+  GCP_SCHEDULER_SERVICE_ACCOUNT: ${{ secrets.GCP_SCHEDULER_SERVICE_ACCOUNT }}
   GCP_ARTIFACT_REGISTRY_REPOSITORY: cloud-run-source-deploy
 
 concurrency:
@@ -1027,7 +1027,7 @@ jobs:
         if: steps.config.outputs.env_sync_enabled == 'true' && inputs.paused_env_recovery != true
         env:
           STRATEGY_PLUGIN_MOUNT_ENV_NAMES: SCHWAB_STRATEGY_PLUGIN_MOUNTS_JSON
-          QSL_RUNTIME_BUCKET: ${{ vars.QSL_RUNTIME_BUCKET }}
+          QSL_RUNTIME_BUCKET: ${{ secrets.QSL_DIGEST_BUCKET }}
         run: |
           set -euo pipefail
           python3 scripts/verify_cloud_run_strategy_plugin_mounts.py

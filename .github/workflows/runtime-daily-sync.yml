@@ -58,9 +58,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  GCP_PROJECT_ID: charlesschwabquant
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
   GCP_REGION: us-central1
-  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: schwab-platform-deploy@charlesschwabquant.iam.gserviceaccount.com
+  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ secrets.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
 
 jobs:
   daily:
@@ -191,7 +191,7 @@ jobs:
                   key_secret = os.environ.get("SCHWAB_API_KEY_SECRET_NAME", "")
                   if key_secret != "charles-schwab-api-key":
                       raise ValueError("original API-key reference unavailable")
-                  client = storage.Client(project="charlesschwabquant")
+                  client = storage.Client(project=os.environ["GCP_PROJECT_ID"])
                   bucket = client.bucket(bucket_name)
                   # No explicit cleanup of a failed/uncertain local capture.
                   # Runner staging is ephemeral; only completed private uploads are durable.
