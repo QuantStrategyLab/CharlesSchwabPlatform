@@ -28,7 +28,24 @@
   "owner_approval_paths": [
     ".github/workflows/",
     ".github/governance/",
-    "release-overlays/",
-    "src/"
+    ".github/scripts/",
+    "Dockerfile",
+    "src/charles_schwab_platform/application/execution_service.py",
+    "src/charles_schwab_platform/application/rebalance_service.py",
+    "src/charles_schwab_platform/application/runtime_broker_adapters.py",
+    "src/charles_schwab_platform/application/paper_execution_admission.py",
+    "src/charles_schwab_platform/application/paper_execution_command_consumer.py",
+    "src/charles_schwab_platform/application/runtime_control_client.py",
+    "src/charles_schwab_platform/application/_execution_sizing_helpers.py",
+    "src/charles_schwab_platform/application/execution_claim.py",
+    "src/charles_schwab_platform/application/execution_intent_continuity.py",
+    "src/charles_schwab_platform/application/execution_kernel_adapter.py",
+    "src/charles_schwab_platform/decision_mapper.py",
+    "src/charles_schwab_platform/runtime_execution_policy.py",
+    "src/charles_schwab_platform/runtime_wiring.py",
+    "src/charles_schwab_platform/runtime_config_support.py",
+    "src/charles_schwab_platform/entrypoints/cloud_run.py",
+    "scripts/build_cloud_run_env_sync_plan.py",
+    "scripts/resume_schwab_single_state.py"
   ]
 }
