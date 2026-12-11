@@ -18,7 +18,7 @@ DEFAULT_MOUNT_ENV_NAMES = (
     "FIRSTRADE_STRATEGY_PLUGIN_MOUNTS_JSON",
 )
 DEFAULT_ALLOWED_SIGNAL_PREFIXES = (
-    "gs://qsl-runtime-logs-shared/",
+    f"gs://{os.environ['QSL_RUNTIME_BUCKET']}/" if os.environ.get("QSL_RUNTIME_BUCKET") else "",
     "gs://qsl-runtime-logs-interactivebrokersquant/",
 )
 
