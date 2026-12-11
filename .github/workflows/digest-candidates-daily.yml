@@ -6,7 +6,7 @@ name: Digest Candidates Daily
 #
 # Dry-run by default: without secrets.DIGEST_CANDIDATES_GCS_URI the JSON stays in
 # runner temp and only a redacted summary is printed. Production value:
-# DIGEST_CANDIDATES_GCS_URI=gs://qsl-runtime-logs-shared/digest-candidates
+# DIGEST_CANDIDATES_GCS_URI=gs://<bucket>/digest-candidates
 # (shared bucket; deploy SA has prefix-conditioned objectUser on
 # digest-candidates/<platform>/ only). With the variable set,
 # the file is uploaded to <uri>/schwab/<business_day>/<target>.json for the
@@ -29,9 +29,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  GCP_PROJECT_ID: charlesschwabquant
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
   GCP_REGION: us-central1
-  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: schwab-platform-deploy@charlesschwabquant.iam.gserviceaccount.com
+  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ secrets.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
 
 jobs:
   candidates:

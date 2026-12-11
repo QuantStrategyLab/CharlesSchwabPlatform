@@ -1557,7 +1557,7 @@ def capture_workflow_ports(tmp_path, monkeypatch, capsys):
         ],
     }
     env = {
-        "RUNNER_TEMP": str(tmp_path), "GCP_PROJECT_ID": "charlesschwabquant",
+        "SHARED_DIGEST_BUCKET": "example-shared-bucket", "RUNNER_TEMP": str(tmp_path), "GCP_PROJECT_ID": "charlesschwabquant",
         "CAPTURE_BUCKET": bucket_name, "CAPTURE_BINDING_URI": base + "identity.input",
         "CAPTURE_BINDING_GENERATION": "17", "CAPTURE_OUTPUT_PREFIX": base + "result/",
         "SCHWAB_API_KEY": "SYNTHETIC_PRIVATE_KEY",
@@ -1830,7 +1830,8 @@ def test_capture_workflow_exact_shell_preflight_rejects_conflicts_or_unbound_ref
     step = workflow.split("- name: Reject conflicting operation inputs\n", 1)[1].split("      - name:", 1)[0]
     script = textwrap.dedent(step.split("        run: |\n", 1)[1])
     base = "gs://schwab-private-evidence-test/digest-candidates/schwab/_transactions_once/window-20261015-20261016/"
-    env = {"CAPTURE_TRANSACTIONS_ONCE": "true", "CAPTURE_BUCKET": "schwab-private-evidence-test",
+    env = {"CAPTURE_TRANSACTIONS_ONCE": "true", "SHARED_DIGEST_BUCKET": "example-shared-bucket",
+           "CAPTURE_BUCKET": "schwab-private-evidence-test",
            "CAPTURE_BINDING_URI": base + "identity.input",
            "CAPTURE_BINDING_GENERATION": "17", "CAPTURE_OUTPUT_PREFIX": base + "result/"}
     if fault == "off":
@@ -1846,7 +1847,7 @@ def test_capture_workflow_exact_shell_preflight_rejects_conflicts_or_unbound_ref
     elif fault == "bucket_missing":
         env.pop("CAPTURE_BUCKET")
     elif fault in {"bucket_shared", "bucket_invalid"}:
-        name = "qsl-runtime-logs-shared" if fault == "bucket_shared" else "bad/bucket"
+        name = "example-shared-bucket" if fault == "bucket_shared" else "bad/bucket"
         env["CAPTURE_BUCKET"] = name
         changed = base.replace("schwab-private-evidence-test", name)
         env["CAPTURE_BINDING_URI"] = changed + "identity.input"
@@ -1887,7 +1888,7 @@ def test_capture_workflow_bucket_failures_precede_storage_and_credentials(captur
     if fault == "missing":
         ports.env.pop("CAPTURE_BUCKET")
     elif fault in {"shared", "invalid"}:
-        name = "qsl-runtime-logs-shared" if fault == "shared" else "bad/bucket"
+        name = "example-shared-bucket" if fault == "shared" else "bad/bucket"
         ports.env["CAPTURE_BUCKET"] = name
         base = "gs://" + name + "/" + ports.prefix
         ports.env["CAPTURE_BINDING_URI"] = base + "identity.input"

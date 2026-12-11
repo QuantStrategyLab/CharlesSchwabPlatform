@@ -1,7 +1,7 @@
 name: Digest Store Permission Check
 
 # NOTIFY-04 B2 (read-only): probe whether this repo's GitHub identity can write /
-# read the shared digest-candidate prefix in gs://qsl-runtime-logs-shared, and
+# read the shared digest-candidate prefix in the shared digest bucket, and
 # whether the bucket is private. Uses testIamPermissions / metadata reads only;
 # never creates, overwrites or deletes objects. Prints booleans and HTTP codes.
 on:
@@ -16,10 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      GCP_PROJECT_ID: charlesschwabquant
+      GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
       GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-      GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: schwab-platform-deploy@charlesschwabquant.iam.gserviceaccount.com
-      DIGEST_STORE_BUCKET: qsl-runtime-logs-shared
+      GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ secrets.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
+      DIGEST_STORE_BUCKET: ${{ secrets.QSL_DIGEST_BUCKET }}
       DIGEST_STORE_PREFIX: digest-candidates/
     steps:
       - name: Checkout repository

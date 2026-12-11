@@ -776,7 +776,7 @@ def test_default_preflight_rejects_non_http_even_with_exact_00781_identity(case,
             "failureThreshold": 1, "periodSeconds": 240, handler: {"port": 8080}, "timeoutSeconds": 240,
         }
         if exact_identity:
-            payload["identity"].update(project="charlesschwabquant", region="us-central1",
+            payload["identity"].update(project="example-project", region="us-central1",
                                        service="charles-schwab-quant-service",
                                        revision="charles-schwab-quant-service-00781-lel")
     trap_all_literals(case)

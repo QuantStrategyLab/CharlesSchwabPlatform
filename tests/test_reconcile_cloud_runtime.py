@@ -132,7 +132,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
                     ]
                 }
             ),
-            "GCP_PROJECT_ID": "charlesschwabquant",
+            "GCP_PROJECT_ID": "example-project",
             "CLOUD_RUN_REGION": "us-central1",
         }
 
@@ -177,7 +177,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
                     ]
                 }
             ),
-            "GCP_PROJECT_ID": "charlesschwabquant",
+            "GCP_PROJECT_ID": "example-project",
             "CLOUD_RUN_REGION": "us-central1",
         }
         described_regions: dict[str, str] = {}
@@ -234,7 +234,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
         env = {
             "SYNC_PLAN_JSON": json.dumps({"targets": [{"service_name": service}]}),
             "CLOUD_RUN_SERVICE": service,
-            "GCP_PROJECT_ID": "charlesschwabquant",
+            "GCP_PROJECT_ID": "example-project",
             "CLOUD_RUN_REGION": "us-central1",
             "DIRECT_MONITOR_MIGRATION_COMPLETE": "true",
             "GITHUB_SHA": target_sha,
@@ -297,7 +297,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
                 "update-traffic",
                 service,
                 "--project",
-                "charlesschwabquant",
+                "example-project",
                 "--region",
                 "us-central1",
                 f"--to-revisions={revision}=100",
@@ -312,7 +312,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
         service = "charles-schwab-service"
         env = {
             "SYNC_PLAN_JSON": json.dumps({"targets": [{"service_name": service}]}),
-            "GCP_PROJECT_ID": "charlesschwabquant",
+            "GCP_PROJECT_ID": "example-project",
             "CLOUD_RUN_REGION": "us-central1",
             "DIRECT_MONITOR_MIGRATION_COMPLETE": "true",
             "DIRECT_MONITOR_CUTOVER_VERIFIED": "true",
@@ -371,7 +371,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
         service = "charles-schwab-service"
         env = {
             "SYNC_PLAN_JSON": json.dumps({"targets": [{"service_name": service}]}),
-            "GCP_PROJECT_ID": "charlesschwabquant",
+            "GCP_PROJECT_ID": "example-project",
             "CLOUD_RUN_REGION": "us-central1",
             "DIRECT_MONITOR_MIGRATION_COMPLETE": "true",
             "DIRECT_MONITOR_CUTOVER_VERIFIED": "true",
@@ -415,7 +415,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
         service = "charles-schwab-service"
         env = {
             "SYNC_PLAN_JSON": json.dumps({"targets": [{"service_name": service}]}),
-            "GCP_PROJECT_ID": "charlesschwabquant",
+            "GCP_PROJECT_ID": "example-project",
             "CLOUD_RUN_REGION": "us-central1",
             "DIRECT_MONITOR_MIGRATION_COMPLETE": "true",
             "DIRECT_MONITOR_CUTOVER_VERIFIED": "true",
@@ -464,7 +464,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
         service = "charles-schwab-service"
         env = {
             "SYNC_PLAN_JSON": json.dumps({"targets": [{"service_name": service}]}),
-            "GCP_PROJECT_ID": "charlesschwabquant",
+            "GCP_PROJECT_ID": "example-project",
             "CLOUD_RUN_REGION": "us-central1",
             "DIRECT_MONITOR_MIGRATION_COMPLETE": "true",
             "DIRECT_MONITOR_SCHEDULERS_RECONCILED": "true",
@@ -507,7 +507,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
         service = "charles-schwab-service"
         env = {
             "SYNC_PLAN_JSON": json.dumps({"targets": [{"service_name": service}]}),
-            "GCP_PROJECT_ID": "charlesschwabquant",
+            "GCP_PROJECT_ID": "example-project",
             "CLOUD_RUN_REGION": "us-central1",
         }
         existing_jobs = {
@@ -540,7 +540,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
         service = "charles-schwab-service"
         env = {
             "SYNC_PLAN_JSON": json.dumps({"targets": [{"service_name": service}]}),
-            "GCP_PROJECT_ID": "charlesschwabquant",
+            "GCP_PROJECT_ID": "example-project",
             "CLOUD_RUN_REGION": "us-central1",
             "DIRECT_MONITOR_MIGRATION_COMPLETE": "TRUE",
             "DIRECT_MONITOR_CUTOVER_VERIFIED": "true",
@@ -586,7 +586,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
                     ]
                 }
             ),
-            "GCP_PROJECT_ID": "charlesschwabquant",
+            "GCP_PROJECT_ID": "example-project",
             "CLOUD_RUN_REGION": "us-central1",
             "DIRECT_MONITOR_MIGRATION_COMPLETE": "true",
             "DIRECT_MONITOR_CUTOVER_VERIFIED": "true",
@@ -642,7 +642,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
                     ]
                 }
             ),
-            "GCP_PROJECT_ID": "charlesschwabquant",
+            "GCP_PROJECT_ID": "example-project",
             "CLOUD_RUN_REGION": "us-central1",
             "DIRECT_MONITOR_MIGRATION_COMPLETE": "true",
             "DIRECT_MONITOR_CUTOVER_VERIFIED": "true",
@@ -697,7 +697,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
                     ]
                 }
             ),
-            "GCP_PROJECT_ID": "charlesschwabquant",
+            "GCP_PROJECT_ID": "example-project",
             "CLOUD_RUN_REGION": "us-central1",
             "DIRECT_MONITOR_MIGRATION_COMPLETE": "true",
             "DIRECT_MONITOR_CUTOVER_VERIFIED": "true",
@@ -765,7 +765,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
                     ]
                 }
             ),
-            "GCP_PROJECT_ID": "charlesschwabquant",
+            "GCP_PROJECT_ID": "example-project",
             "CLOUD_RUN_REGION": "us-central1",
             "DIRECT_MONITOR_MIGRATION_COMPLETE": "true",
             "DIRECT_MONITOR_CUTOVER_VERIFIED": "true",
@@ -822,7 +822,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
                     ]
                 }
             ),
-            "GCP_PROJECT_ID": "charlesschwabquant",
+            "GCP_PROJECT_ID": "example-project",
             "CLOUD_RUN_REGION": "us-central1",
             "DIRECT_MONITOR_MIGRATION_COMPLETE": "true",
             "DIRECT_MONITOR_CUTOVER_VERIFIED": "true",
@@ -894,7 +894,7 @@ class ReconcileCloudRuntimeTests(unittest.TestCase):
                     ]
                 }
             ),
-            "GCP_PROJECT_ID": "charlesschwabquant",
+            "GCP_PROJECT_ID": "example-project",
             "CLOUD_RUN_REGION": "us-central1",
             "DIRECT_MONITOR_MIGRATION_COMPLETE": "true",
             "DIRECT_MONITOR_CUTOVER_VERIFIED": "true",

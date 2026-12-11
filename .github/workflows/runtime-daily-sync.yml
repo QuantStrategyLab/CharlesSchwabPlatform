@@ -58,9 +58,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  GCP_PROJECT_ID: charlesschwabquant
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
   GCP_REGION: us-central1
-  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: schwab-platform-deploy@charlesschwabquant.iam.gserviceaccount.com
+  GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ secrets.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
 
 jobs:
   daily:
@@ -87,6 +87,7 @@ jobs:
           CAPTURE_TRANSACTIONS_ONCE: ${{ inputs.capture_transactions_once }}
           CAPTURE_ARTIFACT: ${{ inputs.capture_digest_candidates_artifact }}
           CAPTURE_BUCKET: ${{ secrets.SCHWAB_CAPTURE_BUCKET }}
+          SHARED_DIGEST_BUCKET: ${{ secrets.QSL_DIGEST_BUCKET }}
           CAPTURE_BINDING_URI: ${{ secrets.SCHWAB_CAPTURE_BINDING_URI }}
           CAPTURE_BINDING_GENERATION: ${{ vars.SCHWAB_CAPTURE_BINDING_GENERATION }}
           CAPTURE_OUTPUT_PREFIX: ${{ secrets.SCHWAB_CAPTURE_OUTPUT_PREFIX }}
@@ -108,7 +109,7 @@ jobs:
             fi
             # References are empty by default. They are not proof of privacy:
             # root must accept the existing readers/retention before setting them.
-            if [[ ! "$CAPTURE_BUCKET" =~ ^[a-z][a-z0-9-]{1,61}[a-z0-9]$ || "$CAPTURE_BUCKET" == "qsl-runtime-logs-shared" ]]; then
+            if [[ ! "$CAPTURE_BUCKET" =~ ^[a-z][a-z0-9-]{1,61}[a-z0-9]$ || -z "${SHARED_DIGEST_BUCKET:-}" || "$CAPTURE_BUCKET" == "$SHARED_DIGEST_BUCKET" ]]; then
               echo "skipped:capture_private_references_required"
               exit 2
             fi
@@ -142,6 +143,7 @@ jobs:
         if: ${{ inputs.capture_transactions_once && !inputs.publish && !inputs.diagnose_source_access && !inputs.verify_native_identity && !inputs.check_token_load && !inputs.emit_digest_candidates && !inputs.capture_digest_candidates_artifact }}
         env:
           CAPTURE_BUCKET: ${{ secrets.SCHWAB_CAPTURE_BUCKET }}
+          SHARED_DIGEST_BUCKET: ${{ secrets.QSL_DIGEST_BUCKET }}
           CAPTURE_BINDING_URI: ${{ secrets.SCHWAB_CAPTURE_BINDING_URI }}
           CAPTURE_BINDING_GENERATION: ${{ vars.SCHWAB_CAPTURE_BINDING_GENERATION }}
           CAPTURE_OUTPUT_PREFIX: ${{ secrets.SCHWAB_CAPTURE_OUTPUT_PREFIX }}
@@ -177,7 +179,8 @@ jobs:
               with capture_module._private_call_output():
                   bucket_name = os.environ.get("CAPTURE_BUCKET", "")
                   if (not re.fullmatch(r"[a-z][a-z0-9-]{1,61}[a-z0-9]", bucket_name)
-                      or bucket_name == "qsl-runtime-logs-shared"):
+                      or not os.environ.get("SHARED_DIGEST_BUCKET")
+                      or bucket_name == os.environ["SHARED_DIGEST_BUCKET"]):
                       raise ValueError("private references unavailable")
                   base = "gs://" + bucket_name + "/" + prefix
                   generation = os.environ.get("CAPTURE_BINDING_GENERATION", "")
@@ -188,7 +191,7 @@ jobs:
                   key_secret = os.environ.get("SCHWAB_API_KEY_SECRET_NAME", "")
                   if key_secret != "charles-schwab-api-key":
                       raise ValueError("original API-key reference unavailable")
-                  client = storage.Client(project="charlesschwabquant")
+                  client = storage.Client(project=os.environ["GCP_PROJECT_ID"])
                   bucket = client.bucket(bucket_name)
                   # No explicit cleanup of a failed/uncertain local capture.
                   # Runner staging is ephemeral; only completed private uploads are durable.

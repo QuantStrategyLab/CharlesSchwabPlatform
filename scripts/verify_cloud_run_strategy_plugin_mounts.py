@@ -17,8 +17,11 @@ DEFAULT_MOUNT_ENV_NAMES = (
     "LONGBRIDGE_STRATEGY_PLUGIN_MOUNTS_JSON",
     "FIRSTRADE_STRATEGY_PLUGIN_MOUNTS_JSON",
 )
-DEFAULT_ALLOWED_SIGNAL_PREFIXES = (
-    "gs://qsl-runtime-logs-shared/",
+_RUNTIME_BUCKET = os.environ.get("QSL_RUNTIME_BUCKET", "")
+# The runtime-bucket prefix is omitted when the bucket is not configured, so it never
+# degrades into an empty prefix that would match every signal_path.
+DEFAULT_ALLOWED_SIGNAL_PREFIXES: tuple[str, ...] = (
+    *((f"gs://{_RUNTIME_BUCKET}/",) if _RUNTIME_BUCKET else ()),
     "gs://qsl-runtime-logs-interactivebrokersquant/",
 )
 
@@ -158,7 +161,7 @@ def _check_signal_path(
         )
     if not signal_path.startswith("gs://"):
         raise ValueError(f"{service}:{env_name} signal_path must be a gs:// URI: {signal_path}")
-    if allowed_prefixes and not signal_path.startswith(allowed_prefixes):
+    if not allowed_prefixes or not signal_path.startswith(allowed_prefixes):
         raise ValueError(
             f"{service}:{env_name} signal_path is outside allowed prefixes: {signal_path}"
         )
