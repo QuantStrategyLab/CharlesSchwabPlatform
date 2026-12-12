@@ -103,8 +103,8 @@ def test_actual_probe_qpk_writer_readback_publisher_prepare_roundtrip(tmp_path, 
     assert "externalFlow" in actual
     assert actual == publisher.project_schwab_account_facts_history(original, external_flow_enabled=True, **kwargs)
     payload = publisher.prepare_sync_payload(actual, include_external_flow=True)
-    assert payload["externalFlow"]["windows"][0]["coverage"] == "incomplete"
-    assert len(payload["externalFlow"]["windows"][0]["records"]) == expected_count
+    assert all(w["coverage"] == "incomplete" for w in payload["externalFlow"]["windows"])
+    assert sum(len(w["records"]) for w in payload["externalFlow"]["windows"]) == expected_count
     (tmp_path / "actual-chain-payload.json").write_text(json.dumps(payload, indent=2))
     # OFF and ON without a source keep the same actual archive projection.
     saved.pop("account_external_flows")

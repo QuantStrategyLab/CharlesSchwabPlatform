@@ -397,7 +397,9 @@ def project_schwab_account_facts_history(
                 return_body = attach_external_flow_snapshot(
                     return_body, report.get("account_external_flows"), enabled=True,
                 )
-            except (TypeError, ValueError, AttributeError):
+            except (TypeError, ValueError, AttributeError) as exc:
+                if str(exc) == "external_flow_day_too_large":
+                    raise _ProjectionError("external_flow_day_too_large") from None
                 raise _ProjectionError("external_flow_invalid") from None
         from charles_schwab_platform.application.forward_account_qualification import FORWARD_START, qualify_forward_account_report
         if observed_at >= FORWARD_START:
@@ -634,24 +636,24 @@ def _listed_uri(item: object) -> str | None:
     return None
 
 
-def _latest_recent_report_uri(
+def _recent_report_uris(
     *,
     report_prefix: str,
     now: datetime,
-) -> str | None:
+) -> list[str]:
     if (
         not _valid_report_prefix(report_prefix)
         or not isinstance(now, datetime)
         or now.tzinfo is None
         or now.utcoffset() is None
     ):
-        return None
+        return []
     current = now.astimezone(timezone.utc)
     lower_bound = current - MAX_AGE
     upper_bound = current + FUTURE_SKEW
     cursor = lower_bound.date()
     last_date = upper_bound.date()
-    candidates: list[tuple[datetime, str]] = []
+    candidates: dict[datetime, set[str]] = {}
     while cursor <= last_date:
         month = cursor.strftime("%Y-%m")
         glob = f"{report_prefix}{month}/{cursor:%Y%m%d}T*.json"
@@ -663,20 +665,20 @@ def _latest_recent_report_uri(
                 check=False,
             )
         except OSError:
-            return None
+            return []
         if result.returncode != 0:
             failure_text = (result.stderr or result.stdout or "").lower()
             if "matched no objects" in failure_text or "no urls matched" in failure_text:
                 items = []
             else:
-                return None
+                return []
         else:
             try:
                 items = json.loads(result.stdout)
             except (TypeError, ValueError):
-                return None
+                return []
         if not isinstance(items, list):
-            return None
+            return []
         for item in items:
             uri = _listed_uri(item)
             if uri is None:
@@ -694,15 +696,33 @@ def _latest_recent_report_uri(
                 or not lower_bound <= archived_at <= upper_bound
             ):
                 continue
-            candidates.append((archived_at, uri))
+            candidates.setdefault(archived_at, set()).add(uri)
         cursor += timedelta(days=1)
-    if not candidates:
-        return None
-    newest_at = max(item[0] for item in candidates)
-    newest_uris = {uri for timestamp, uri in candidates if timestamp == newest_at}
-    if len(newest_uris) != 1:
-        return None
-    return next(iter(newest_uris))
+    uris = []
+    for _, matches in sorted(candidates.items(), reverse=True):
+        if len(matches) != 1:
+            break  # Never choose between ambiguous archives or fall back past them.
+        uris.append(next(iter(matches)))
+    return uris
+
+
+def _latest_recent_report_uri(*, report_prefix: str, now: datetime) -> str | None:
+    uris = _recent_report_uris(report_prefix=report_prefix, now=now)
+    return uris[0] if uris else None
+
+
+def _latest_probe_report(*, report_prefix: str, now: datetime) -> tuple[str | None, Mapping[str, Any] | None]:
+    # The 15:45 cycle can archive a pause or execution after the 15:35 probe.
+    # Skip only identifiable cycle reports. Never retry an invalid probe with older data.
+    for uri in _recent_report_uris(report_prefix=report_prefix, now=now):
+        report = _read_report(uri)
+        diagnostics = report.get("diagnostics") if report else None
+        if (report and report.get("schema_version") == "runtime_report.v1"
+                and "account_external_flows" not in report and isinstance(diagnostics, Mapping)
+                and ("signal" in diagnostics or diagnostics.get("skip_reason") in ("control_plane_paused", "market_closed"))):
+            continue
+        return uri, report
+    return None, None
 
 
 def _read_report(uri: str) -> Mapping[str, Any] | None:
@@ -900,7 +920,10 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(expected_revision, str) or _REVISION.fullmatch(expected_revision) is None:
             print("skipped:runtime_revision_readback_mismatch")
             return 2
-        report_uri = _latest_recent_report_uri(report_prefix=report_prefix, now=now)
+        if args.latest_scheduled_report:
+            report_uri, report = _latest_probe_report(report_prefix=report_prefix, now=now)
+        else:
+            report_uri = _latest_recent_report_uri(report_prefix=report_prefix, now=now)
         if report_uri is None:
             print("skipped:report_unavailable")
             return 2
@@ -918,7 +941,8 @@ def main(argv: list[str] | None = None) -> int:
     if not _service_revision_matches(expected_revision, service_name):
         print("skipped:runtime_revision_readback_mismatch")
         return 2
-    report = _read_report(report_uri)
+    if not args.latest_scheduled_report:
+        report = _read_report(report_uri)
     if report is None:
         print("skipped:report_unavailable")
         return 2
@@ -938,6 +962,15 @@ def main(argv: list[str] | None = None) -> int:
     if projected.get("status") == "skipped":
         print(_safe_result_text(projected))
         return 2
+    if args.latest_scheduled_report:
+        if _instant(projected["observed_finished_at"]) <= now - timedelta(days=1):
+            print("skipped:probe_report_stale")
+            return 2
+        flow = projected.get("externalFlow")
+        if not flow or flow["schema_version"] != "external_flow.v2":
+            print("skipped:external_flow_lookback_missing")
+            return 2
+        print("external_flow_record_count", sum(len(w["records"]) for w in flow["windows"]))
     history = prepare_sync_payload(
         projected,
         include_positions=os.environ.get("SCHWAB_ACCOUNT_FACTS_INCLUDE_POSITIONS", "").strip().lower() == "true",
