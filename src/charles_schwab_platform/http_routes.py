@@ -6,7 +6,7 @@ import importlib
 import json
 import os
 from flask import Flask
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from charles_schwab_platform.platform_entry import entry
 from charles_schwab_platform.application.broker_reconciliation import collect_read_only_reconciliation_observations
@@ -328,7 +328,12 @@ def _handle_schwab_probe(*, response_body: str='Probe OK'):
             if entry().external_flow_enabled(os.environ) and account_observation.get('net_assets_currency') == 'USD':
                 try:
                     observed_at = datetime.fromisoformat(account_observation['observed_at'].replace('Z', '+00:00'))
-                    report['account_external_flows'] = entry().collect_external_flow_snapshot(client, account_hash=account_observation['account_hash'], period_start=(observed_at - timedelta(days=1)).isoformat(), period_end=account_observation['observed_at'], currency=account_observation['net_assets_currency'], enabled=True)
+                    start = observed_at.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=29)
+                    report['account_external_flows'] = entry().collect_external_flow_snapshot(
+                        client, account_hash=account_observation['account_hash'], period_start=start.isoformat(),
+                        period_end=account_observation['observed_at'], currency=account_observation['net_assets_currency'],
+                        enabled=True, daily=True,
+                    )
                 except Exception as flow_exc:
                     entry().log_runtime_event(log_context, 'external_flow_capture_failed', message='Optional external flow capture failed', error_type=type(flow_exc).__name__)
         entry().finalize_runtime_report(report, status='ok', summary=summary, diagnostics=entry()._runtime_revision_diagnostics())

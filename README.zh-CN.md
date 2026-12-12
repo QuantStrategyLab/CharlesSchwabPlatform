@@ -64,6 +64,12 @@ uv run --no-sync python scripts/check_qpk_pin_consistency.py
 
 见 [CONTRIBUTING.md](CONTRIBUTING.md)。AI 助手与维护者遵循 [AGENTS.md](AGENTS.md)。
 
+## 自动同步出入金
+
+在运行服务和仓库变量中都设置 `SCHWAB_EXTERNAL_FLOW_EXPORT_ENABLED=true`，并确认净资产以美元计价后设置 `SCHWAB_NET_ASSETS_CURRENCY=USD`。控制台需启用账户事实读取和 `CONSOLE_EXTERNAL_FLOW_ENABLED=true`。
+
+**Schwab Account Facts Sync** 每天 UTC 21:17 在 `main` 上运行。交易暂停期间需保持原探测调度运行。同步任务在纽约时间 15:35 的探测后读取归档，不调用运行服务，发布最近一次探测的账户快照和当天及此前 29 个 UTC 自然日的现金流水。每笔交易保留 UTC 成交时刻和稳定引用。流水超过 32,768 字节或 256 笔时，按整日从最早一天开始裁剪，并记录省略天数和笔数。最新一天单独超限时停止发布。纯现金电子转账按金额正负区分出入金，记账划转还须有明确的转账描述。含义不明或涉及证券的记录不计入，空结果不代表已覆盖全部流水。
+
 ## 只读日报 caller 候选
 
 `scripts/publish_runtime_daily_from_reports.py` 只为 `charles-schwab-quant-service / soxl_soxx_trend_income / live` 准备隐私安全的日报投影。身份必须独立来自唯一的现有 runtime policy 及 `RUNTIME_TARGET_JSON.runtime_risk_limits.binding.account_hash`；只有与该 hash 逐字相等的报告才能作为投影输入，既有 account-facts binding ID 从独立身份派生，不能由报告自己证明预期账户。

@@ -85,7 +85,7 @@ def test_scope_rejection_observability_keeps_only_produced_kind(scope, kind, cap
     with (
         patch.dict("os.environ", env, clear=True),
         patch.object(publisher, "_current_serving_revision", return_value="service-00007-abc"),
-        patch.object(publisher, "_latest_recent_report_uri", return_value=uri),
+        patch.object(publisher, "_recent_report_uris", return_value=[uri]),
         patch.object(publisher, "_service_revision_matches", return_value=True),
         patch.object(publisher, "_read_report", return_value=report),
         patch.object(publisher, "_publish_once") as publish,
@@ -369,6 +369,17 @@ def test_latest_report_selection_covers_delayed_previous_utc_day_and_months():
     assert any("20261001T" in item for item in calls)
 
 
+def test_ambiguous_latest_report_is_not_selected_or_skipped():
+    prefix = "gs://example-bucket/execution-reports/charles_schwab/soxl_soxx_trend_income/"
+    newest = prefix + "2026-09/20260930T222000Z.json"
+    listing = _gcloud_result([newest, newest.replace("/execution-reports", "//execution-reports"),
+                              prefix + "2026-09/20260930T221000Z.json"])
+    with patch.object(publisher.subprocess, "run", return_value=listing):
+        assert not publisher._recent_report_uris(
+            report_prefix=prefix, now=datetime(2026, 10, 1, 1, 20, tzinfo=timezone.utc),
+        )
+
+
 def test_latest_report_listing_failure_does_not_fall_back_to_an_older_month():
     prefix = "gs://example-bucket/execution-reports/charles_schwab/soxl_soxx_trend_income/"
 
@@ -482,7 +493,7 @@ def test_manual_latest_verifies_current_source_and_publishes_once(capsys):
     with (
         patch.dict("os.environ", env, clear=True),
         patch.object(publisher, "_current_serving_revision", return_value="service-00007-abc") as serving,
-        patch.object(publisher, "_latest_recent_report_uri", return_value=uri),
+        patch.object(publisher, "_recent_report_uris", return_value=[uri]),
         patch.object(publisher, "_service_revision_matches", return_value=True) as verify,
         patch.object(publisher, "_read_report", return_value=report) as read,
         patch.object(publisher, "_publish_once", return_value={"status": "published"}) as publish,
@@ -526,7 +537,7 @@ def test_latest_invalid_report_is_not_replaced_by_an_older_report(capsys, mode, 
     with (
         patch.dict("os.environ", env, clear=True),
         patch.object(publisher, "_current_serving_revision", return_value="service-00007-abc"),
-        patch.object(publisher, "_latest_recent_report_uri", return_value=latest_uri),
+        patch.object(publisher, "_recent_report_uris", return_value=[latest_uri]),
         patch.object(publisher, "_service_revision_matches", return_value=True),
         patch.object(publisher, "_read_report", return_value={"status": "error"}) as read,
         patch.object(publisher, "_publish_once") as publish,
@@ -836,7 +847,8 @@ def test_main_uses_same_exact_opt_in_for_projection_and_prepare():
             assert ("externalFlow" in publish.call_args.args[0]) == (flag == "true")
 
 
-def test_external_flow_opt_in_preserves_independent_positions_opt_in():
+@pytest.mark.parametrize("scope", [publisher.POSITIONS_SCOPE, "stocks_only"])
+def test_external_flow_opt_in_preserves_independent_positions_opt_in(scope):
     from charles_schwab_platform.application.external_flow_snapshot import attach_external_flow_snapshot, collect_external_flow_snapshot
     from test_external_flow_snapshot import START, END, TX
     from unittest.mock import Mock
@@ -846,8 +858,14 @@ def test_external_flow_opt_in_preserves_independent_positions_opt_in():
     report = _valid_report()
     report["account_external_flows"] = raw
     observation = report["summary"]["account_observation"]
-    observation["broker_reported_positions_scope"] = publisher.POSITIONS_SCOPE
+    observation["broker_reported_positions_scope"] = scope
     observation["broker_reported_positions"] = [{"symbol": "SOXL", "quantity": "1", "market_value": "20", "currency": None}]
+    if scope == "stocks_only":
+        observation.update(
+            broker_stock_inventory_status="available", broker_reported_positions_complete=False,
+            broker_reported_positions_observed_at="2026-09-30T22:21:03Z",
+        )
+        observation["broker_reported_positions"][0]["currency"] = "USD"
     prefix = "gs://example-bucket/execution-reports/charles_schwab/soxl_soxx_trend_income/"
     kwargs = dict(source_report_uri=prefix + "2026-09/20260930T222000Z.json", report_prefix=prefix,
                   expected_service_name="synthetic-service", expected_runtime_revision="service-00007-abc",
@@ -859,8 +877,53 @@ def test_external_flow_opt_in_preserves_independent_positions_opt_in():
             payload = publisher.prepare_sync_payload(projected, include_positions=positions, include_external_flow=flow)
             assert ("broker_reported_positions" in payload) is positions
             assert ("externalFlow" in payload) is flow
+            assert payload["observed_started_at"] == END
+            assert payload["observed_finished_at"] == observation.get("broker_reported_positions_observed_at", END)
+            if flow:
+                assert payload["externalFlow"]["windows"][-1]["period_end"] == "2026-09-30T22:21:00.000Z"
     observation["net_assets_currency_source"] = None
     assert publisher.project_schwab_account_facts_history(report, external_flow_enabled=True, **kwargs)["reason"] == "net_assets_currency_unconfirmed"
+
+
+@pytest.mark.parametrize("case", ["fresh", "stale", "missing"])
+def test_scheduled_probe_requires_a_fresh_lookback(case, capsys):
+    from test_request_handling import _run_external_flow_probe
+    from test_external_flow_snapshot import TX
+
+    _, _, report = _run_external_flow_probe(rows=[TX | {"type": "ELECTRONIC_FUND", "time": "2026-09-10T10:00:00Z"}])
+    if case == "missing":
+        report.pop("account_external_flows")
+    prefix = "gs://example-bucket/execution-reports/charles_schwab/soxl_soxx_trend_income/"
+    env = {
+        "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "schedule",
+        "SCHWAB_ACCOUNT_FACTS_SYNC_TOKEN": "synthetic-token", "QSL_CONSOLE_BASE_URL": SYNTHETIC_CONSOLE_BASE_URL,
+        "ACCOUNT_FACTS_SYNC_URL": SYNTHETIC_SYNC_URL, "SCHWAB_ACCOUNT_FACTS_REPORT_PREFIX": prefix,
+        "SCHWAB_ACCOUNT_FACTS_SERVICE_NAME": "synthetic-service", "SCHWAB_NET_ASSETS_CURRENCY": "USD",
+        "SCHWAB_ACCOUNT_FACTS_TARGET_ID": "synthetic-target", "SCHWAB_EXTERNAL_FLOW_EXPORT_ENABLED": "true",
+    }
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 10, 1, 23 if case == "stale" else 1, 20, tzinfo=tz)
+
+    with (patch.dict("os.environ", env, clear=True),
+          patch.object(publisher, "datetime", Clock),
+          patch.object(publisher, "_current_serving_revision", return_value="service-00007-abc"),
+          patch.object(publisher, "_recent_report_uris", return_value=[
+              prefix + "2026-09/20260930T223000Z.json", prefix + "2026-09/20260930T222000Z.json"]),
+          patch.object(publisher, "_service_revision_matches", return_value=True),
+          patch.object(publisher, "_read_report", side_effect=[
+              _valid_report() | {"diagnostics": {"skip_reason": "control_plane_paused"}}, report]),
+          patch.object(publisher, "_publish_once", return_value={"status": "published"}) as publish):
+        assert publisher.main(["--latest-scheduled-report"]) == (0 if case == "fresh" else 2)
+    if case == "fresh":
+        flow = publish.call_args.args[0]["externalFlow"]
+        assert flow["schema_version"] == "external_flow.v2"
+        assert flow["windows"][9]["records"][0]["effective_at"] == "2026-09-10T10:00:00.000Z"
+        assert "external_flow_record_count 1" in capsys.readouterr().out
+    else:
+        publish.assert_not_called()
 
 
 # A completed risk pause supplies broker observations, not execution authority.

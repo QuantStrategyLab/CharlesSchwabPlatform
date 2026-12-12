@@ -67,6 +67,23 @@ uv run --no-sync ruff check --exclude external .
 uv run --no-sync python scripts/check_qpk_pin_consistency.py
 ```
 
+## Automatic cash-flow sync
+
+**Schwab Account Facts Sync** runs daily at 21:17 UTC on `main` when
+`SCHWAB_EXTERNAL_FLOW_EXPORT_ENABLED=true`. Set that flag and the owner-confirmed
+`SCHWAB_NET_ASSETS_CURRENCY=USD` in both the runtime and repository variables.
+The console must accept account facts and have `CONSOLE_EXTERNAL_FLOW_ENABLED=true`.
+
+Keep the existing probe scheduler running during a trading pause. The publisher
+reads archived reports after the 15:35 New York probe without invoking the
+service. It publishes the latest probe observation with reported cash flows for
+the current UTC date and the previous 29 dates. Each flow retains its UTC
+transaction time and stable reference. If the upload exceeds 32,768 bytes or
+256 flows, the publisher omits the oldest whole days and logs the omitted
+counts. An oversized latest day stops publication. Cash-only electronic transfers use the signed amount.
+Journals also require a transfer description. Ambiguous and in-kind entries are
+excluded, so an empty report cannot establish complete coverage.
+
 ## Inspect inventory in an existing report
 
 The existing account observation can include `account_risk_fact_readiness`

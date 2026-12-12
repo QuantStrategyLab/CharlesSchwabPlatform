@@ -1361,9 +1361,23 @@ def test_probe_external_flow_report_hook_uses_bound_collector():
     raw = report["account_external_flows"]
     assert raw["transactions"] == [TX]
     assert raw["source_complete"] is False
-    assert attach_external_flow_snapshot(
+    flow = attach_external_flow_snapshot(
         {"account_hash": "synthetic-account-hash", "observed_finished_at": END}, raw, enabled=True,
-    )["externalFlow"] == project([TX], source_complete=False)
+    )["externalFlow"]
+    assert len(flow["windows"]) == 30
+    assert flow["windows"][-1]["records"][0]["source_ref"] == project([TX])["windows"][0]["records"][0]["source_ref"]
+    assert client.get_transactions.call_args.kwargs["start_date"].isoformat() == "2026-08-31T23:59:59+00:00"
+    assert {t.value for t in client.get_transactions.call_args.kwargs["transaction_types"]} == {
+        "ELECTRONIC_FUND", "JOURNAL", "ACH_DISBURSEMENT", "ACH_RECEIPT",
+        "WIRE_IN", "WIRE_OUT", "CASH_RECEIPT", "CASH_DISBURSEMENT",
+    }
+    client.place_order.assert_not_called()
+
+
+def test_probe_truncated_lookback_does_not_claim_a_snapshot():
+    result, client, report = _run_external_flow_probe(rows=[{}] * 3000)
+    assert result == ("Probe OK", 200)
+    assert "account_external_flows" not in report
 
 
 def test_probe_external_flow_off_and_no_currency_keep_legacy():
@@ -1394,8 +1408,7 @@ def test_probe_external_flow_empty_source_is_not_complete():
     assert result == ("Probe OK", 200)
     raw = report["account_external_flows"]
     projected = attach_external_flow_snapshot({"account_hash": raw["account_hash"], "observed_finished_at": END}, raw, enabled=True)
-    assert projected["externalFlow"]["windows"][0]["coverage"] == "incomplete"
-    assert projected["externalFlow"]["windows"][0]["records"] == []
+    assert all(w["coverage"] == "incomplete" and not w["records"] for w in projected["externalFlow"]["windows"])
 
 
 def test_handle_schwab_cycle_enforces_console_pause_and_attaches_diagnostics(monkeypatch):
