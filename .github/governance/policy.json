@@ -30,24 +30,7 @@
     ".github/governance/",
     ".github/scripts/",
     "Dockerfile",
-    "src/charles_schwab_platform/application/",
-    "src/charles_schwab_platform/decision_mapper.py",
-    "src/charles_schwab_platform/runtime_execution_policy.py",
-    "src/charles_schwab_platform/runtime_wiring.py",
-    "src/charles_schwab_platform/runtime_config_support.py",
-    "src/charles_schwab_platform/http_routes.py",
-    "src/charles_schwab_platform/main.py",
-    "src/charles_schwab_platform/platform_entry.py",
-    "src/charles_schwab_platform/strategy_loader.py",
-    "src/charles_schwab_platform/strategy_registry.py",
-    "src/charles_schwab_platform/strategy_runtime.py",
-    "src/charles_schwab_platform/entrypoints/",
-    "scripts/build_cloud_run_env_sync_plan.py",
-    "scripts/resume_schwab_single_state.py",
-    "scripts/reconcile_cloud_runtime.py",
-    "scripts/build_schwab_notification_revision_plan.py",
     "scripts/schwab_native_identity.py",
-    "scripts/capture_schwab_transactions_once.py",
-    "scripts/observe_paused_account.py"
+    "scripts/build_cloud_run_env_sync_plan.py"
   ]
 }
