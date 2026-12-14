@@ -885,7 +885,7 @@ def test_external_flow_opt_in_preserves_independent_positions_opt_in(scope):
     assert publisher.project_schwab_account_facts_history(report, external_flow_enabled=True, **kwargs)["reason"] == "net_assets_currency_unconfirmed"
 
 
-@pytest.mark.parametrize("case", ["fresh", "stale", "missing", "weekend"])
+@pytest.mark.parametrize("case", ["fresh", "stale", "missing"])
 def test_scheduled_probe_requires_a_fresh_lookback(case, capsys):
     from test_request_handling import _run_external_flow_probe
     from test_external_flow_snapshot import TX
@@ -905,8 +905,6 @@ def test_scheduled_probe_requires_a_fresh_lookback(case, capsys):
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
-            if case == "weekend":  # Saturday: no fresh probe can exist, so the run exits quietly.
-                return cls(2026, 10, 3, 23, 20, tzinfo=tz)
             return cls(2026, 10, 1, 23 if case == "stale" else 1, 20, tzinfo=tz)
 
     with (patch.dict("os.environ", env, clear=True),
@@ -918,7 +916,7 @@ def test_scheduled_probe_requires_a_fresh_lookback(case, capsys):
           patch.object(publisher, "_read_report", side_effect=[
               _valid_report() | {"diagnostics": {"skip_reason": "control_plane_paused"}}, report]),
           patch.object(publisher, "_publish_once", return_value={"status": "published"}) as publish):
-        assert publisher.main(["--latest-scheduled-report"]) == (0 if case in {"fresh", "weekend"} else 2)
+        assert publisher.main(["--latest-scheduled-report"]) == (0 if case == "fresh" else 2)
     if case == "fresh":
         flow = publish.call_args.args[0]["externalFlow"]
         assert flow["schema_version"] == "external_flow.v2"
@@ -1156,46 +1154,3 @@ def test_approved_console_origin_fails_closed_on_invalid_explicit_or_fallback_ur
             {"synthetic": True}, sync_url=SYNTHETIC_SYNC_URL, token="synthetic-token"
         )
     assert result == {"status": "skipped", "reason": "publish_configuration_unavailable"}
-
-
-@pytest.mark.parametrize("now,uris,expected_code,expected_out", [
-    # Sunday 04:08 ET: Friday's probe is outside the 36h lookback and no newer probe exists.
-    ((2026, 12, 13, 9, 8), [], 0, "skipped:probe_not_due_market_closed"),
-    # Monday 04:32 ET, before the 09:35 ET probe.
-    ((2026, 12, 14, 9, 32), [], 0, "skipped:probe_not_due_market_closed"),
-    # Monday 09:40 ET: the probe was due and no report exists, so this stays a failure.
-    ((2026, 12, 14, 14, 40), [], 2, "skipped:report_unavailable"),
-    # Wednesday with no report is a real outage.
-    ((2026, 12, 16, 9, 8), [], 2, "skipped:report_unavailable"),
-])
-def test_scheduled_run_skips_quietly_only_while_no_probe_is_due(now, uris, expected_code, expected_out, capsys):
-    prefix = "gs://example-bucket/execution-reports/charles_schwab/soxl_soxx_trend_income/"
-    env = {
-        "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "schedule",
-        "SCHWAB_ACCOUNT_FACTS_SYNC_TOKEN": "synthetic-token", "QSL_CONSOLE_BASE_URL": SYNTHETIC_CONSOLE_BASE_URL,
-        "ACCOUNT_FACTS_SYNC_URL": SYNTHETIC_SYNC_URL, "SCHWAB_ACCOUNT_FACTS_REPORT_PREFIX": prefix,
-        "SCHWAB_ACCOUNT_FACTS_SERVICE_NAME": "synthetic-service", "SCHWAB_NET_ASSETS_CURRENCY": "USD",
-        "SCHWAB_ACCOUNT_FACTS_TARGET_ID": "synthetic-target",
-    }
-
-    class Clock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return cls(*now, tzinfo=tz)
-
-    with (patch.dict("os.environ", env, clear=True),
-          patch.object(publisher, "datetime", Clock),
-          patch.object(publisher, "_current_serving_revision", return_value="service-00007-abc"),
-          patch.object(publisher, "_recent_report_uris", return_value=uris),
-          patch.object(publisher, "_publish_once") as publish):
-        assert publisher.main(["--latest-scheduled-report"]) == expected_code
-    publish.assert_not_called()
-    assert capsys.readouterr().out.strip() == expected_out
-
-
-def test_probe_not_due_window_boundaries():
-    utc = timezone.utc
-    assert publisher._probe_not_due(datetime(2026, 12, 12, 21, 17, tzinfo=utc))      # Saturday
-    assert publisher._probe_not_due(datetime(2026, 12, 14, 14, 34, tzinfo=utc))      # Mon 09:34 ET
-    assert not publisher._probe_not_due(datetime(2026, 12, 14, 14, 35, tzinfo=utc))  # Mon 09:35 ET
-    assert not publisher._probe_not_due(datetime(2026, 12, 11, 21, 17, tzinfo=utc))  # Friday evening
