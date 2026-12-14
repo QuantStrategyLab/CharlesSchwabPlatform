@@ -29,6 +29,7 @@
     ".github/workflows/",
     ".github/governance/",
     ".github/scripts/",
+    "qsl.toml",
     "Dockerfile",
     "scripts/schwab_native_identity.py",
     "scripts/build_cloud_run_env_sync_plan.py"

@@ -1,0 +1,7 @@
+{
+  "ops_dispatch": [
+    "ops-diagnose-runtime-target-scope.yml",
+    "runtime-guard.yml",
+    "digest-store-permission-check.yml"
+  ]
+}
