@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -91,6 +92,12 @@ _DECIMAL_TEXT = re.compile(r"^-?(?:0|[1-9]\d*)(?:\.\d+)?$")
 _ACCOUNT_TYPE_TOKEN = re.compile(r"[A-Za-z_]{1,32}\Z", re.ASCII)
 _REVISION = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 _REVISION_SUFFIX = re.compile(r"^-(\d{5})-[a-z0-9]{3}$", re.ASCII)
+
+
+def _probe_not_due(now: datetime) -> bool:
+    """True while no fresh probe report can exist: weekends and Monday before the 09:35 ET probe."""
+    eastern = now.astimezone(ZoneInfo("America/New_York"))
+    return eastern.weekday() >= 5 or (eastern.weekday() == 0 and (eastern.hour, eastern.minute) < (9, 35))
 
 
 def _env_allow_prior_revision(env: Mapping[str, str] | None = None) -> bool:
@@ -925,6 +932,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             report_uri = _latest_recent_report_uri(report_prefix=report_prefix, now=now)
         if report_uri is None:
+            if args.latest_scheduled_report and _probe_not_due(now):
+                print("skipped:probe_not_due_market_closed")
+                return 0
             print("skipped:report_unavailable")
             return 2
     if not isinstance(report_uri, str):
@@ -961,9 +971,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     if projected.get("status") == "skipped":
         print(_safe_result_text(projected))
+        if (
+            args.latest_scheduled_report
+            and projected.get("reason") == "observation_out_of_window"
+            and _probe_not_due(now)
+        ):
+            return 0
         return 2
     if args.latest_scheduled_report:
         if _instant(projected["observed_finished_at"]) <= now - timedelta(days=1):
+            if _probe_not_due(now):
+                print("skipped:probe_not_due_market_closed")
+                return 0
             print("skipped:probe_report_stale")
             return 2
         flow = projected.get("externalFlow")
