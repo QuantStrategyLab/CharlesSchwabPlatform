@@ -72,6 +72,7 @@ jobs:
     # Production deployment and environment sync require an explicit operator dispatch.
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    environment: main-credentials
     timeout-minutes: 20
     permissions:
       actions: read
