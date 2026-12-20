@@ -23,6 +23,7 @@ jobs:
   lifecycle:
     name: Publish Schwab target lifecycle
     runs-on: ubuntu-latest
+    environment: main-credentials
     timeout-minutes: 15
     permissions:
       contents: read

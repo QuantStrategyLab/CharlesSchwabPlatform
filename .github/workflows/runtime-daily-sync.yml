@@ -66,6 +66,7 @@ jobs:
   daily:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.renew_access_token_once && !inputs.check_renewal_credentials
     runs-on: ubuntu-latest
+    environment: main-credentials
     timeout-minutes: 10
     env:
       RUNTIME_TARGET_JSON: ${{ secrets.SCHWAB_RUNTIME_DAILY_TARGET_JSON || vars.RUNTIME_TARGET_JSON || secrets.RUNTIME_TARGET_JSON }}
