@@ -42,6 +42,7 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.SCHWAB_EXTERNAL_FLOW_EXPORT_ENABLED == 'true')
     runs-on: ubuntu-latest
+    environment: main-credentials
     timeout-minutes: 10
     steps:
       - name: Require protected cloud configuration

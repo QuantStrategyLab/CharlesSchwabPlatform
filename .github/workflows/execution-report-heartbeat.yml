@@ -41,6 +41,7 @@ jobs:
   heartbeat:
     name: Check execution report heartbeat
     runs-on: ubuntu-latest
+    environment: main-credentials
     timeout-minutes: 15
     permissions:
       contents: read
@@ -157,6 +158,7 @@ jobs:
     name: Sync Schwab account facts from the scheduled report
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
+    environment: main-credentials
     timeout-minutes: 10
     permissions:
       contents: read

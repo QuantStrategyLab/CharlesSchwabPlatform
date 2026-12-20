@@ -882,9 +882,10 @@ def test_new_workflow_is_manual_main_only_and_preparation_has_no_token():
         "  push:",
         "  pull_request:",
         "  workflow_run:",
-        "environment:",
     ):
         assert forbidden not in workflow
+    assert "    environment: main-credentials" in workflow
+    assert "environment:" not in workflow.split("  renew-token:", 1)[1]
     assert "type: boolean" in workflow and "default: false" in workflow
     identity_input = workflow.split("      verify_native_identity:", 1)[1].split(
         "permissions:", 1
