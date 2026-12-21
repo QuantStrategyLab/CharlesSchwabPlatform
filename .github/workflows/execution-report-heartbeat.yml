@@ -132,7 +132,7 @@ jobs:
 
       - name: Publish read-only runtime execution evidence
         if: ${{ !cancelled() && steps.install_runtime_deps.outcome == 'success' && (steps.gcp_auth_primary.outcome == 'success' || steps.gcp_auth_retry.outcome == 'success') }}
-        uses: QuantStrategyLab/QuantRuntimeSettings/actions/publish-runtime-execution-evidence@e05c4829fe6bee34bfae408df84cc8307f5bafe7
+        uses: QuantStrategyLab/QuantRuntimeSettings/actions/publish-runtime-execution-evidence@2554fcdd3cb5e065fac7321ff1bab825fde1a844
         with:
           source-id: runtime-reports-schwab
           report-platform: charles_schwab
