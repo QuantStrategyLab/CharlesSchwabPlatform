@@ -116,10 +116,11 @@ def test_configuration_failure_prevents_io(key, value):
 
 
 def test_due_but_absent_does_not_publish_idle(client, wait_clock):
+    trading_day_now = datetime(2026, 10, 30, 22, 10, tzinfo=timezone.utc)
     env = {**ENV, "DIGEST_NOTIFICATION_SCHEDULE_JSON": json.dumps({"scheduler": {
         "main_time": "45 15 * * *", "timezone": "America/New_York"}})}
     with pytest.raises(ValueError, match="candidate_publication_wait_timeout"):
-        publisher.publish(env, now=lambda: NOW, client=client)
+        publisher.publish(env, now=lambda: trading_day_now, client=client)
     assert not any(blob.writes for blob in client.blobs.values())
 
 

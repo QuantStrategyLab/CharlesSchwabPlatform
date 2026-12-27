@@ -80,6 +80,9 @@ def test_weekend_non_live_only_needs_schedule_evidence(stage):
 @pytest.mark.parametrize("schedule", [{}, {"scheduler": {"main_time": "0 12 * * *", "timezone": "UTC"}}])
 def test_empty_live_window_with_unknown_or_due_schedule_is_not_idle(stage, schedule):
     env, report, now = weekend(stage)
+    if schedule:
+        report["started_at"] = "2026-10-30T12:00:00+00:00"
+        now = datetime(2026, 10, 31, 1, tzinfo=timezone.utc)
     env["DIGEST_NOTIFICATION_SCHEDULE_JSON"] = json.dumps(schedule)
     with pytest.raises(ValueError, match="candidate_due_source_absent"):
         export(env, [report], now=now)
