@@ -16,6 +16,22 @@ from .digest_candidates import project_reports
 _SAFE = re.compile(r"[a-z0-9][a-z0-9_-]{0,40}\Z")
 
 
+def _is_schedule_due(schedule_raw, target, start, end):
+    from quant_platform_kit.common.runtime_heartbeat_policy import filter_due_targets
+
+    schedule = json.loads(schedule_raw)
+    if not isinstance(schedule, dict):
+        return True, False
+    due, evaluated = filter_due_targets(
+        [{**target, **schedule}],
+        since=start,
+        now=end - timedelta(microseconds=1),
+        publication_grace=timedelta(0),
+        warning_logger=lambda message: None,
+    )
+    return bool(due), bool(evaluated)
+
+
 class ArchiveReader:
     """Native Storage reads with the job identity; no gcloud or secret access."""
 
@@ -157,10 +173,7 @@ def emit(env, *, now=None, read=_read, upload=None, projector=project_reports):
         schedule_raw = env.get("DIGEST_NOTIFICATION_SCHEDULE_JSON", "").strip()
         if not schedule_raw:
             raise ValueError("candidate_source_absent")
-        from quant_platform_kit.common.runtime_heartbeat_policy import filter_due_targets
-        schedule = json.loads(schedule_raw)
-        due, evaluated = filter_due_targets([schedule], since=start, now=end - timedelta(microseconds=1),
-            publication_grace=timedelta(0), warning_logger=lambda message: None)
+        due, evaluated = _is_schedule_due(schedule_raw, target, start, end)
         if not evaluated or due:
             raise ValueError("candidate_due_source_absent")
         carryover_snapshots = []
