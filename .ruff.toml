@@ -11,7 +11,6 @@ max-complexity = 15
 "tests/**/*.py" = ["E402", "E401", "B", "C901"]
 "scripts/**/*.py" = ["B", "C901"]
 "research/**/*.py" = ["B", "C901"]
-"release-overlays/**/*.py" = ["B", "C901"]
 "src/charles_schwab_platform/application/execution_intent_continuity.py" = ["C901"]
 "src/charles_schwab_platform/application/execution_service.py" = ["C901"]
 "src/charles_schwab_platform/application/external_flow_snapshot.py" = ["C901"]

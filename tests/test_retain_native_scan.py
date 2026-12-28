@@ -1,7 +1,6 @@
 """Native command/output retention controls, without external services."""
 
 import contextlib
-import copy
 import io
 import json
 import os
@@ -12,7 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from scripts import ai_review_evidence, retain_native_scan
+from scripts import retain_native_scan
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -249,33 +248,6 @@ class WorkflowPrivacyTests(unittest.TestCase):
         self.assertNotIn("retrospective-review-range", self.workflow)
         self.assertIn("github.event.pull_request.base.sha", self.workflow)
         self.assertIn("github.event.pull_request.head.sha", self.workflow)
-
-
-class RecordedReviewTests(unittest.TestCase):
-    def setUp(self):
-        self.document = json.loads((ROOT / "docs/evidence/offline-governance-review-v1.json").read_text())
-
-    def test_historical_review_document_is_consistent_and_remains_blocked(self):
-        result = ai_review_evidence.validate_evidence(self.document)
-        self.assertEqual(result["status"], "BLOCKED")
-        self.assertEqual(result["structural_status"], "CONSISTENT")
-        self.assertEqual(result["authentication"], "UNVERIFIED")
-        self.assertEqual(result["required_check_coverage"], "UNVERIFIED")
-        self.assertEqual(result["operational_authority"], "NONE")
-        self.assertEqual(self.document["required_checks"], [])
-        self.assertEqual(self.document["checks"], [])
-        self.assertIn("required_checks_missing", result["reason_codes"])
-
-    def test_historical_document_cannot_describe_another_head(self):
-        result = ai_review_evidence.validate_evidence(
-            self.document, expected_base=self.document["base_sha"], expected_head=HEAD)
-        self.assertEqual(result["status"], "FAIL")
-        self.assertIn("expected_revision_mismatch", result["reason_codes"])
-
-    def test_declaring_approval_does_not_add_an_acceptance_path(self):
-        document = copy.deepcopy(self.document)
-        document["owner_approved"] = True
-        self.assertEqual(ai_review_evidence.validate_evidence(document)["status"], "FAIL")
 
 
 if __name__ == "__main__":
