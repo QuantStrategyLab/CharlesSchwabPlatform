@@ -22,3 +22,15 @@ special here.
   raw closes of the provider that also serves the signals.
 - Orders older than 60 days are not in the API. Cancel an open manual order
   of that age before the start.
+
+## Daily account report
+
+[Deploy account reports](../.github/workflows/deploy-account-report.yml) on
+`main` installs one read-only job per entry of `PORTFOLIO_REPORTS`, runs it
+and schedules it. The format is in the portfolio job page of the kit.
+
+- `account` is the account hash exactly as the console knows it. `login` is
+  the same secret as above and `adapter` stays empty.
+- Amounts are in dollars, because Schwab names no currency.
+- Holdings are left out when Schwab sends no list although the account is not
+  all cash.
