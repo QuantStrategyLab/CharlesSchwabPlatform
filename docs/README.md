@@ -6,4 +6,3 @@
 - [Daily reporting and notifications](unified-daily-notification.md) traces reports to the console and digest.
 - [Paper command consumer](paper-execution-command-consumer.md) describes the isolated audit route and its checks.
 - [Shared dependency checks](shared-test-imports.md) explains how CI verifies imports against the lock.
-- [Offline governance contracts](adr/offline-governance-contracts.md) explains why evidence checks and native scanning run separately.
