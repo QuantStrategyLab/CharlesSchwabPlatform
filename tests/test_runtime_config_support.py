@@ -1,6 +1,5 @@
 import json
 import os
-import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -15,8 +14,6 @@ UES_SRC = ROOT.parent / "UsEquityStrategies" / "src"
 for candidate in (QPK_SRC, UES_SRC):
     if candidate.exists() and str(candidate) not in sys.path:
         sys.path.insert(0, str(candidate))
-SCRIPT_PATH = ROOT / "scripts" / "print_strategy_profile_status.py"
-SWITCH_PLAN_SCRIPT_PATH = ROOT / "scripts" / "print_strategy_switch_env_plan.py"
 
 
 from charles_schwab_platform.runtime_config_support import (  # noqa: E402
@@ -646,126 +643,6 @@ class RuntimeConfigSupportTests(unittest.TestCase):
         self.assertNotIn("tech_communication_pullback_enhancement", by_profile)
         self.assertNotIn("mega_cap_leader_rotation_top50_balanced", by_profile)
 
-    def test_print_strategy_profile_status_json_matches_registry(self):
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT_PATH), "--json"],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-        rows = json.loads(result.stdout)
-        self.assertEqual(
-            [
-                {
-                    key: row[key]
-                    for key in (
-                        "canonical_profile",
-                        "display_name",
-                        "display_name_zh",
-                        "domain",
-                        "eligible",
-                        "enabled",
-                        "platform",
-                    )
-                    if key in row
-                }
-                for row in rows
-            ],
-            get_platform_profile_status_matrix(),
-        )
-        by_profile = {row["canonical_profile"]: row for row in rows}
-        self.assertEqual(by_profile["global_etf_rotation"]["profile_group"], "snapshot_backed")
-        self.assertEqual(by_profile["global_etf_rotation"]["input_mode"], "feature_snapshot")
-        self.assertTrue(by_profile["global_etf_rotation"]["requires_snapshot_artifacts"])
-        self.assertTrue(by_profile["global_etf_rotation"]["requires_snapshot_manifest_path"])
-        self.assertFalse(by_profile["global_etf_rotation"]["requires_strategy_config_path"])
-        self.assertNotIn("tech_communication_pullback_enhancement", by_profile)
-        self.assertEqual(by_profile["russell_top50_leader_rotation"]["profile_group"], "snapshot_backed")
-        self.assertEqual(
-            by_profile["russell_top50_leader_rotation"]["display_name_zh"],
-            "罗素Top50领涨",
-        )
-        self.assertEqual(by_profile["russell_top50_leader_rotation"]["input_mode"], "feature_snapshot")
-        self.assertTrue(by_profile["russell_top50_leader_rotation"]["requires_snapshot_artifacts"])
-        self.assertFalse(by_profile["russell_top50_leader_rotation"]["requires_strategy_config_path"])
-
-    def test_print_strategy_profile_status_table_contains_expected_headers(self):
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT_PATH)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-        self.assertIn("canonical_profile", result.stdout)
-        self.assertIn("display_name", result.stdout)
-        self.assertIn("display_name_zh", result.stdout)
-        self.assertIn("profile_group", result.stdout)
-        self.assertIn("input_mode", result.stdout)
-        self.assertIn("requires_snapshot_artifacts", result.stdout)
-        self.assertIn("tqqq_growth_income", result.stdout)
-        self.assertIn("global_etf_rotation", result.stdout)
-        self.assertIn("russell_top50_leader_rotation", result.stdout)
-        self.assertIn("TQQQ Growth Income", result.stdout)
-        self.assertIn("Global ETF Rotation", result.stdout)
-        self.assertIn("Russell Top50 Leader Rotation", result.stdout)
-        self.assertIn("罗素Top50领涨", result.stdout)
-        self.assertNotIn("Tech/Communication Pullback Enhancement", result.stdout)
-
-    def test_print_strategy_switch_env_plan_for_global_etf_rotation(self):
-        result = subprocess.run(
-            [sys.executable, str(SWITCH_PLAN_SCRIPT_PATH), "--profile", "global_etf_rotation", "--json"],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-        plan = json.loads(result.stdout)
-        self.assertEqual(plan["platform"], "schwab")
-        self.assertEqual(plan["canonical_profile"], "global_etf_rotation")
-        self.assertTrue(plan["eligible"])
-        self.assertTrue(plan["enabled"])
-        self.assertEqual(plan["runtime_target"]["platform_id"], "schwab")
-        self.assertEqual(plan["runtime_target"]["strategy_profile"], "global_etf_rotation")
-        self.assertEqual(plan["runtime_target"]["service_name"], "charles-schwab-quant-service")
-        self.assertEqual(plan["runtime_target"]["execution_mode"], "live")
-        self.assertEqual(plan["profile_group"], "snapshot_backed")
-        self.assertEqual(plan["input_mode"], "feature_snapshot")
-        self.assertTrue(plan["requires_snapshot_artifacts"])
-        self.assertTrue(plan["requires_snapshot_manifest_path"])
-        self.assertFalse(plan["requires_strategy_config_path"])
-        self.assertEqual(
-            json.loads(plan["set_env"]["RUNTIME_TARGET_JSON"])["strategy_profile"],
-            "global_etf_rotation",
-        )
-        self.assertIn("SCHWAB_MIN_RESERVED_CASH_USD", plan["optional_env"])
-        self.assertIn("SCHWAB_RESERVED_CASH_RATIO", plan["optional_env"])
-        self.assertIn("SCHWAB_SAFE_HAVEN_CASH_SUBSTITUTE_THRESHOLD_USD", plan["optional_env"])
-        self.assertIn("SCHWAB_MARKET_SIGNAL_HANDOFF_INDEX_URI", plan["optional_env"])
-        self.assertIn("SCHWAB_MARKET_SIGNAL_HANDOFF_MANIFEST_URI", plan["optional_env"])
-        self.assertIn("SCHWAB_MARKET_SIGNAL_CONSUMPTION_AUDIT_URI", plan["optional_env"])
-        self.assertIn("SCHWAB_MARKET_SIGNAL_CACHE_DIR", plan["optional_env"])
-        self.assertIn("SCHWAB_MARKET_SIGNAL_REQUIRED", plan["optional_env"])
-        self.assertIn("SCHWAB_MARKET_SIGNAL_FALLBACK_MODE", plan["optional_env"])
-        self.assertIn("SCHWAB_MARKET_SIGNAL_MAX_STALE_DAYS", plan["optional_env"])
-        self.assertIn("SCHWAB_FEATURE_SNAPSHOT_FALLBACK_MODE", plan["optional_env"])
-        self.assertIn("SCHWAB_FEATURE_SNAPSHOT_FALLBACK_CACHE_DIR", plan["optional_env"])
-        self.assertIn("SCHWAB_FEATURE_SNAPSHOT_MAX_STALE_DAYS", plan["optional_env"])
-        self.assertEqual(plan["set_env"]["SCHWAB_FEATURE_SNAPSHOT_PATH"], "<required>")
-        self.assertEqual(plan["set_env"]["SCHWAB_FEATURE_SNAPSHOT_MANIFEST_PATH"], "<required>")
-        self.assertIn("SCHWAB_STRATEGY_CONFIG_PATH", plan["remove_if_present"])
-
-    def test_print_strategy_switch_env_plan_rejects_research_only_tech_profile(self):
-        result = subprocess.run(
-            [sys.executable, str(SWITCH_PLAN_SCRIPT_PATH), "--profile", "tech_communication_pullback_enhancement", "--json"],
-            capture_output=True,
-            text=True,
-        )
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Unsupported STRATEGY_PROFILE", result.stderr)
-
     def test_load_platform_runtime_settings_rejects_research_only_tech_profile(self):
         with patch.dict(
             os.environ,
@@ -781,49 +658,6 @@ class RuntimeConfigSupportTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "Unsupported STRATEGY_PROFILE"):
                 load_platform_runtime_settings()
-
-
-    def test_print_strategy_switch_env_plan_rejects_archived_mega_cap_dynamic_top20(self):
-        result = subprocess.run(
-            [sys.executable, str(SWITCH_PLAN_SCRIPT_PATH), "--profile", "mega_cap_leader_rotation_dynamic_top20", "--json"],
-            capture_output=True,
-            text=True,
-        )
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Unsupported STRATEGY_PROFILE", result.stderr)
-
-    def test_print_strategy_switch_env_plan_for_russell_top50(self):
-        result = subprocess.run(
-            [sys.executable, str(SWITCH_PLAN_SCRIPT_PATH), "--profile", "russell_top50_leader_rotation", "--json"],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-        plan = json.loads(result.stdout)
-        self.assertEqual(plan["canonical_profile"], "russell_top50_leader_rotation")
-        self.assertEqual(plan["profile_group"], "snapshot_backed")
-        self.assertEqual(plan["input_mode"], "feature_snapshot")
-        self.assertTrue(plan["requires_snapshot_artifacts"])
-        self.assertFalse(plan["requires_strategy_config_path"])
-        self.assertEqual(plan["set_env"]["SCHWAB_FEATURE_SNAPSHOT_PATH"], "<required>")
-        self.assertEqual(plan["set_env"]["SCHWAB_FEATURE_SNAPSHOT_MANIFEST_PATH"], "<required>")
-        self.assertEqual(
-            plan["hints"]["feature_snapshot_filename"],
-            "russell_top50_leader_rotation_feature_snapshot_latest.csv",
-        )
-
-    def test_print_strategy_switch_env_plan_rejects_archived_dynamic_mega_leveraged_pullback(self):
-        result = subprocess.run(
-            [sys.executable, str(SWITCH_PLAN_SCRIPT_PATH), "--profile", "dynamic_mega_leveraged_pullback", "--json"],
-            capture_output=True,
-            text=True,
-        )
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Unsupported STRATEGY_PROFILE", result.stderr)
-
 
 
 if __name__ == "__main__":

@@ -36,7 +36,7 @@ schwab-d1-no-order-acceptance = "charles_schwab_platform.entrypoints.d1_no_order
 [tool.coverage.run]
 branch = true
 source = ["src/charles_schwab_platform"]
-omit = ["tests/*", "*/external/*", ".venv/*", "build/*", "dist/*", "release-overlays/*", "research/*"]
+omit = ["tests/*", "*/external/*", ".venv/*", "build/*", "dist/*", "research/*"]
 
 [tool.coverage.report]
 show_missing = true

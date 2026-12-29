@@ -11,15 +11,15 @@ lives in `UsEquityStrategies`; snapshot artifacts come from
 
 ## Stack
 
-Python 3.11, uv with `uv.lock`, pytest, ruff, Docker and Cloud Run. Consumes
+Python 3.11+ (3.12 for local checks and CI), uv with `uv.lock`, pytest, ruff, Docker and Cloud Run. Consumes
 QuantPlatformKit and UsEquityStrategies at pinned revisions.
 
 ## Layout
 
-- `application/` — execution, reconciliation and runtime services.
-- `entrypoints/`, `main.py`, `gunicorn.conf.py` — service entry points.
-- `strategy/` — strategy loading and registry.
-- `notifications/` — notification composition and routing.
+- `src/charles_schwab_platform/application/` — execution, reconciliation and runtime services.
+- `src/charles_schwab_platform/entrypoints/`, `src/charles_schwab_platform/main.py`, `gunicorn.conf.py` — service entry points.
+- `src/charles_schwab_platform/strategy_loader.py` and `src/charles_schwab_platform/strategy_registry.py` — strategy loading and registry.
+- `src/charles_schwab_platform/notifications/` — notification composition and routing.
 - `scripts/` — operator and evidence tooling.
 - `docs/` — runtime, reconciliation and notification contracts.
 - `tests/` — offline regression and workflow contract tests.

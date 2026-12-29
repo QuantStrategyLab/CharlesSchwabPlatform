@@ -2,7 +2,7 @@
 
 The denominator is the repository tree minus explicitly excluded categories
 (tests, external dependency checkouts, virtual environments, build outputs,
-and the research/release-overlay trees that are not shipped platform code).
+and research code outside the shipped platform).
 A hermetic synthetic tree proves that unexecuted in-scope lines and files
 remain in the denominator while excluded code cannot inflate the measurement.
 """
@@ -57,7 +57,6 @@ CANONICAL_OMIT_CATEGORIES = (
     ".venv/",
     "build/",
     "dist/",
-    "release-overlays/",
     "research/",
 )
 
@@ -164,7 +163,6 @@ class CoverageSourceLayoutTests(unittest.TestCase):
                 ".venv",
                 "build",
                 "dist",
-                "release-overlays",
                 "research",
             ):
                 (root / directory).mkdir(parents=True)
@@ -234,7 +232,6 @@ class CoverageSourceLayoutTests(unittest.TestCase):
                 ".venv",
                 "build",
                 "dist",
-                "release-overlays",
                 "research",
             ):
                 self.assertNotIn(f"{directory}/excluded_module.py", output, directory)
