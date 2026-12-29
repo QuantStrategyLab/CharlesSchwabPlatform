@@ -364,7 +364,7 @@ def _build_optional_c4_attachment(*, observations, candidate, runtime_target):
     try:
         from charles_schwab_platform.application.c4_shadow_reconcile_runtime import build_reconcile_c4_report_attachment
     except ModuleNotFoundError as exc:
-        if exc.name != 'us_equity_strategies.research.c4_shadow_zero_submit_cycle':
+        if exc.name != 'quant_strategies.research.c4_shadow_zero_submit_cycle':
             raise
         return {'summary': {'c4_shadow_status': 'PARKED', 'c4_shadow_no_order': True, 'c4_shadow_submission_attempted': False, 'c4_shadow_execution_permitted': False}, 'diagnostics': {'c4_shadow_zero_submit': {'status': 'PARKED', 'reason_codes': ['C4_CONSUMER_UNAVAILABLE'], 'no_order': True, 'proposed_orders_count': 0, 'submission_attempted': False, 'execution_permitted': False, 'execution_authorized': False}}}
     return build_reconcile_c4_report_attachment(observations=observations, reconciliation_evidence=candidate.evidence, runtime_target=runtime_target, final_risk_assessment_provider=entry().FINAL_RISK_ASSESSMENT_PROVIDER)

@@ -29,8 +29,8 @@ SPECS = (
      (("quant_platform_kit.common.port_adapters", "CallableNotificationPort.send_text", ("self", "message")),
       ("quant_platform_kit.common.port_adapters", "CallablePortfolioPort.get_portfolio_snapshot", ("self",))),
      "schemas/source-receipt.v1.schema.json", ("$schema", "$id", "type", "properties", "required")),
-    ("us-equity-strategies", "us_equity_strategies", "UsEquityStrategies",
-     (("us_equity_strategies", "resolve_canonical_profile", ("profile",)),),
+    ("quant-strategies", "quant_strategies", "QuantStrategies",
+     (("quant_strategies", "resolve_canonical_profile", ("profile",)),),
      "configs/tech_communication_pullback_enhancement.json", ("role", "strategy", "universe")),
 )
 

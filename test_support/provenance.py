@@ -18,11 +18,11 @@ from urllib.parse import urlsplit, urlunsplit
 
 SPECS = {
     "quant_platform_kit": ("quant-platform-kit", "QuantPlatformKit"),
-    "us_equity_strategies": ("us-equity-strategies", "UsEquityStrategies"),
+    "quant_strategies": ("quant-strategies", "QuantStrategies"),
 }
 REQUIRED = {
     "quant_platform_kit", "quant_platform_kit.common.strategy_plugin_artifacts",
-    "us_equity_strategies", "us_equity_strategies.catalog",
+    "quant_strategies", "quant_strategies.catalog",
 }
 
 

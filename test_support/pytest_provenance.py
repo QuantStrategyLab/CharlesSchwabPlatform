@@ -23,14 +23,14 @@ def pytest_addoption(parser):
 def pytest_configure(config):
     roots = {}
     for namespace, option in (("quant_platform_kit", "qpk_checkout"),
-                              ("us_equity_strategies", "ues_checkout")):
+                              ("quant_strategies", "ues_checkout")):
         value = config.getoption(option)
         if value:
             roots[namespace] = value
     config._shared_audit = Audit(locked_sources(config.rootpath / "uv.lock"),
                                  config.getoption("shared_import_mode"), checkouts=roots,
                                  source_modes={"quant_platform_kit": config.getoption("qpk_source"),
-                                               "us_equity_strategies": config.getoption("ues_source")})
+                                               "quant_strategies": config.getoption("ues_source")})
     config._shared_executed = set()
     config._shared_collected = False
     config._shared_failed = False

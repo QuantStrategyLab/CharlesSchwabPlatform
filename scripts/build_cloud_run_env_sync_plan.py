@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 QPK_SRC = ROOT.parent / "QuantPlatformKit" / "src"
-UES_SRC = ROOT.parent / "UsEquityStrategies" / "src"
+UES_SRC = ROOT.parent / "QuantStrategies" / "src"
 HES_SRC = ROOT.parent / "HkEquityStrategies" / "src"
 
 if (QPK_SRC / "quant_platform_kit" / "common" / "cloud_run_env_sync.py").exists():
@@ -42,7 +42,7 @@ def _should_add_local_src(candidate: Path) -> bool:
     if candidate == UES_SRC:
         return _has_catalog_marker(
             candidate,
-            "us_equity_strategies",
+            "quant_strategies",
             "russell_top50_leader_rotation",
         )
     if candidate == HES_SRC:
@@ -66,7 +66,7 @@ from charles_schwab_platform.strategy_registry import (  # noqa: E402
     get_platform_profile_status_matrix,
     resolve_strategy_definition,
 )
-from us_equity_strategies.runtime_adapters import describe_platform_runtime_requirements  # noqa: E402
+from quant_strategies.runtime_adapters import describe_platform_runtime_requirements  # noqa: E402
 
 
 SHARED_TARGET_FALLBACK_ENV = frozenset(

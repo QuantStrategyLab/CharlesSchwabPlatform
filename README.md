@@ -20,7 +20,7 @@ Each part can be off, shadow (records only), paper (a broker practice account)
 or live. Deterministic checks decide whether execution is allowed. AI review
 is advisory. The Schwab dry run and paper command audit do not place orders.
 
-`UsEquityStrategies` supplies strategy logic. `UsEquitySnapshotPipelines`
+`QuantStrategies` supplies strategy logic. `QuantResearch`
 handles research, snapshots and shadow records. `QuantPlatformKit` provides
 shared execution and reporting contracts. Cloud schedulers trigger trading.
 Operators follow activity in the `QuantRuntimeSettings` web console and

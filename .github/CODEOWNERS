@@ -21,5 +21,4 @@
 /src/charles_schwab_platform/runtime_execution_policy.py @Pigbibi
 /scripts/execution_report_heartbeat.py @Pigbibi
 /scripts/inspect_schwab_token_secret_readiness.py @Pigbibi
-/scripts/run_offline_execution_event_acceptance.py @Pigbibi
 /scripts/verify_cloud_run_no_traffic_deploy.py @Pigbibi

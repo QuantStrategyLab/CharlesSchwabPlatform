@@ -27,7 +27,7 @@ from quant_platform_kit.common.strategy_contracts import (
 )
 from quant_platform_kit.risk.contracts import RuntimeRiskLimits, SmallAccountRiskHoldPolicy
 from charles_schwab_platform.runtime_config_support import PlatformRuntimeSettings
-from us_equity_strategies.signals import resolve_external_market_signal_inputs
+from quant_strategies.signals import resolve_external_market_signal_inputs
 
 from charles_schwab_platform.strategy_loader import (
     load_strategy_entrypoint_for_profile,
@@ -97,7 +97,7 @@ def _portfolio_weight_map_from_snapshot(
 def _installed_ues_revision() -> str | None:
     """Read the VCS revision of the installed UES distribution."""
     try:
-        distribution = importlib_metadata.distribution("us-equity-strategies")
+        distribution = importlib_metadata.distribution("quant-strategies")
         raw_direct_url = distribution.read_text("direct_url.json")
         if not raw_direct_url:
             return None

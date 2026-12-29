@@ -3,7 +3,7 @@ import sys
 from types import ModuleType
 
 from quant_platform_kit.common.strategy_plugin_artifacts import parse_cloud_uri
-from us_equity_strategies import resolve_canonical_profile
+from quant_strategies import resolve_canonical_profile
 
 
 def test_pinned_uri_parser():

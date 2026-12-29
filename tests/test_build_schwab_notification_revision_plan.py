@@ -48,7 +48,7 @@ def no_external_activity(monkeypatch):
 
     def guarded_import(name, *args, **kwargs):
         if name.split(".")[0] in {"charles_schwab_platform", "main", "application", "schwab", "notifications", "strategy_registry",
-                                 "strategy_runtime", "strategy_loader", "quant_platform_kit", "us_equity_strategies"}:
+                                 "strategy_runtime", "strategy_loader", "quant_platform_kit", "quant_strategies"}:
             calls.append("business-import")
             raise AssertionError("Business import forbidden")
         return original_import(name, *args, **kwargs)

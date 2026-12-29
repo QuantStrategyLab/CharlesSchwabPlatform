@@ -93,7 +93,7 @@ def test_reporting_metadata_does_not_change_actual_risk_plan_or_execution_identi
     from quant_platform_kit.common.strategy_contracts import StrategyDecision, PositionTarget
     from quant_platform_kit.risk.gate import _snapshot_metrics, apply_risk_gate
     from quant_platform_kit.risk.contracts import RuntimeRiskLimits
-    from us_equity_strategies.cash_only_equity import build_portfolio_inputs_from_snapshot
+    from quant_strategies.cash_only_equity import build_portfolio_inputs_from_snapshot
 
     # Keep real risk/quantity/intent consumers while isolating I/O adapters.
     import socket
