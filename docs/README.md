@@ -1,5 +1,6 @@
 # Schwab adapter documentation
 
+- [Portfolio job](portfolio-job.md) covers the scheduled shadow job of the portfolio book.
 - [Reconciliation and recovery](schwab-reconciliation-recovery.md) explains pauses, execution claims and read-only recovery.
 - [Account facts](forward-reconciliation.md) explains what the daily reports establish about positions, cash and transactions.
 - [Daily reporting and notifications](unified-daily-notification.md) traces reports to the console and digest.
