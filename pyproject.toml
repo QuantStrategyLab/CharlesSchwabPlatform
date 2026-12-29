@@ -19,7 +19,7 @@ dependencies = [
     "google-cloud-storage",
     "google-auth",
     "numpy",
-    "quant-platform-kit @ git+https://github.com/QuantStrategyLab/QuantPlatformKit.git@e76196eec6dbb636d1f3b72fc26426d6f5a80527",
+    "quant-platform-kit @ git+https://github.com/QuantStrategyLab/QuantPlatformKit.git@115da9ff6f3d95fd7eca890408119ed0a3ad9b03",
     "us-equity-strategies @ git+https://github.com/QuantStrategyLab/UsEquityStrategies.git@3f112f5352efe677a0c480c4ab621b8ea3e85336",
 ]
 
@@ -57,5 +57,5 @@ testpaths = ["tests"]
 
 [tool.uv]
 override-dependencies = [
-  "quant-platform-kit @ git+https://github.com/QuantStrategyLab/QuantPlatformKit.git@e76196eec6dbb636d1f3b72fc26426d6f5a80527",
+  "quant-platform-kit @ git+https://github.com/QuantStrategyLab/QuantPlatformKit.git@115da9ff6f3d95fd7eca890408119ed0a3ad9b03",
 ]
