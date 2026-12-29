@@ -164,6 +164,18 @@ class PortfolioBroker:
             frozenset({"deposit", "withdrawal", "dividend", "tax", "interest", "fee", "other"}),
             False, _number(settings.max_pending_fee))
 
+    def _page(self, transactions, left, right):
+        if transactions:
+            page = _get(self.client.get_transactions, self.key, start_date=left, end_date=right)
+        else:
+            page = _get(self.client.get_orders_for_account, self.key, from_entered_datetime=left,
+                        to_entered_datetime=right, max_results=self.cfg.row_limit)
+        if not isinstance(page, list): raise ValueError
+        whole = len(page) < self.cfg.row_limit
+        if transactions:
+            return [(r["activityId"], r) for r in page], whole
+        return [(r["orderId"], r) for r in _orders(page) if r.get("orderLegCollection")], whole
+
     def _history(self, since, transactions=False):
         end = self.now().astimezone(timezone.utc)
         floor = end - timedelta(days=60)
@@ -174,18 +186,9 @@ class PortfolioBroker:
         rows, complete = {}, since >= floor
         while start <= end:
             stop = min(start + step, end)
-            left, right = max(floor, start - timedelta(seconds=1)), stop + timedelta(seconds=1)
-            if transactions:
-                page = _get(self.client.get_transactions, self.key, start_date=left, end_date=right)
-            else:
-                page = _get(self.client.get_orders_for_account, self.key, from_entered_datetime=left,
-                            to_entered_datetime=right, max_results=self.cfg.row_limit)
-            if not isinstance(page, list): raise ValueError
-            complete &= len(page) < self.cfg.row_limit
-            for r in page if transactions else _orders(page):
-                if not transactions and not r.get("orderLegCollection"):
-                    continue
-                key = r["activityId" if transactions else "orderId"]
+            page, whole = self._page(transactions, max(floor, start - timedelta(seconds=1)), stop + timedelta(seconds=1))
+            complete &= whole
+            for key, r in page:
                 if not key or rows.setdefault(str(key), r) != r:
                     raise ValueError
             if stop == end: break

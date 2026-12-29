@@ -11,8 +11,9 @@ from types import SimpleNamespace
 
 import httpx
 from schwab.client import Client
+from quant_platform_kit.portfolio_book.evidence import cash_exact, load, movements_repeat
 from quant_platform_kit.portfolio_book.journal import State
-from quant_platform_kit.portfolio_book.reconciliation import FINAL, _check_orders, _read, balances
+from quant_platform_kit.portfolio_book.reconciliation import _read
 
 from charles_schwab_platform.application.portfolio_broker import (
     PortfolioBroker, Settings, _cash_fields, _configure, _time,
@@ -84,25 +85,17 @@ def probe(client, key, settings, funds, opening, out, expected_remark=None):
     if not first:
         return
     account, orders, fills, movements = first
-    records, executions, state.movements = ({r.id: r for r in h.rows} for h in (orders, fills, movements))
-    _check_orders(state, records, executions, broker.capabilities)
-    state.orders, state.fills = records, executions
-    wider = broker.movements(since - timedelta(days=1))
-    final = {r.id for r in records.values() if r.status in FINAL and r.filled}
-    charged = {f.order_id for f in fills.rows if f.fee is not None}
+    final, charged = load(state, broker, orders, fills, movements)
     latest = {f.order_id: f.at.astimezone(broker.zone).date() for f in sorted(fills.rows, key=lambda f: f.at)}
     current = {k for k in final if latest[k] == today.date()}
-    out.update(states=Counter(r.status for r in records.values()),
+    out.update(states=Counter(r.status for r in orders.rows),
                final_executed=len(final), charges_present=bool(final) and final <= charged,
                same_day_fee=bool(current) and current <= charged, executed_today=len(current),
                fee_dates_match=bool(charged) and all(trades[k] == latest[k] for k in charged),
-               movements=len(movements.rows), movement_ids_equal=wider.complete and
-               state.movements == {r.id: r for r in wider.rows if r.at >= since})
+               movements=len(movements.rows), movement_ids_equal=movements_repeat(state, broker))
     if account is None:
         raise ValueError
-    expected, _ = balances(state)
-    out["cash_exact"] = bool(opening and out["reads_equal"] and all(f.fee is not None for f in fills.rows)
-                             and {k: v for k, v in expected.items() if v} == {k: v.total for k, v in account.cash.items() if v.total})
+    out["cash_exact"] = out["reads_equal"] and cash_exact(state, account)
 
 
 def main():
