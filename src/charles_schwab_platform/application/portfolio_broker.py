@@ -253,6 +253,8 @@ class PortfolioBroker:
         orders, complete = self._history(None)
         represented = {pair[0].id for r in orders if (pair := _order(r, self.cfg.currency)) and pair[1]}
         rows, ok = self._history(since, True)
+        # A pending or invalid row moves no money. It counts from the day on which it is valid.
+        rows = [t for t in rows if t.get("status", "VALID") == "VALID"]
         return History(tuple(_movement(t, self.cfg.currency) for t in rows
                              if t["type"] != "TRADE" or str(t.get("orderId")) not in represented), complete and ok)
 

@@ -27,7 +27,7 @@ def test_display_mapping_and_unknown_names_do_not_rewrite_inputs():
 
 def test_display_overrides_and_bad_configuration_keep_alerts_renderable():
     resolve = load_resolver()
-    override = {"strategies": {"example_strategy": {"zh": "示例-202609", "en": "Example-202609"}}, "accounts": {"example": {"example_account": "custom live"}}}
+    override = {"strategies": {"example_strategy": {"zh": "Localized-202609", "en": "Example-202609"}}, "accounts": {"example": {"example_account": "custom live"}}}
     with patch.dict("os.environ", {"QSL_DISPLAY_NAMES_JSON": json.dumps(override)}):
         assert resolve("strategies", "example_strategy", "en") == "Example-202609"
         assert resolve("accounts", "example_account", platform="example") == "custom live"

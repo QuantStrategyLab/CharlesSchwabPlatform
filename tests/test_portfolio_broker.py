@@ -227,6 +227,15 @@ def test_history_limits_and_lookback():
     assert not b.orders(NOW - timedelta(days=61)).complete
 
 
+def test_a_pending_transfer_counts_once_it_is_valid():
+    c = ClientDouble()
+    c.transactions = [tx(21, "ACH_RECEIPT", 5, description="") | {"status": "PENDING"}]
+    b = adapter(c)
+    assert b.movements(START).complete and not b.movements(START).rows
+    c.transactions[0]["status"] = "VALID"
+    assert [m.amount for m in b.movements(START).rows] == [5]
+
+
 def test_realtime_and_unadjusted_closes():
     b = adapter(ClientDouble())
     quotes = b.quotes(["ABSENT", "TEST", "LATE", "HALT"])
