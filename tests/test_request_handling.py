@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 PLATFORM_KIT_SRC = ROOT.parent / "QuantPlatformKit" / "src"
 if str(PLATFORM_KIT_SRC) not in sys.path:
     sys.path.insert(0, str(PLATFORM_KIT_SRC))
-UES_SRC = ROOT.parent / "UsEquityStrategies" / "src"
+UES_SRC = ROOT.parent / "QuantStrategies" / "src"
 if str(UES_SRC) not in sys.path:
     sys.path.insert(0, str(UES_SRC))
 
@@ -589,7 +589,7 @@ class RequestHandlingTests(unittest.TestCase):
             if name == "charles_schwab_platform.application.c4_shadow_reconcile_runtime":
                 raise ModuleNotFoundError(
                     "C4 consumer unavailable",
-                    name="us_equity_strategies.research.c4_shadow_zero_submit_cycle",
+                    name="quant_strategies.research.c4_shadow_zero_submit_cycle",
                 )
             return original_import(name, *args, **kwargs)
 

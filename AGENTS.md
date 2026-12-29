@@ -6,13 +6,13 @@ Rules for AI assistants and maintainers in `CharlesSchwabPlatform`. Reusable PR 
 
 Charles Schwab US equity execution runtime: authentication, order placement,
 dry-run and live gating, notifications and Cloud Run deployment. Strategy logic
-lives in `UsEquityStrategies`; snapshot artifacts come from
-`UsEquitySnapshotPipelines`.
+lives in `QuantStrategies`; snapshot artifacts come from
+`QuantResearch`.
 
 ## Stack
 
 Python 3.11+ (3.12 for local checks and CI), uv with `uv.lock`, pytest, ruff, Docker and Cloud Run. Consumes
-QuantPlatformKit and UsEquityStrategies at pinned revisions.
+QuantPlatformKit and QuantStrategies at pinned revisions.
 
 ## Layout
 

@@ -28,7 +28,7 @@ from charles_schwab_platform.strategy_registry import (
     resolve_strategy_definition,
     resolve_strategy_metadata,
 )
-from us_equity_strategies import get_strategy_catalog
+from quant_strategies import get_strategy_catalog
 
 DEFAULT_NOTIFY_LANG = "en"
 DEFAULT_RESERVED_CASH_FLOOR_USD = 0.0

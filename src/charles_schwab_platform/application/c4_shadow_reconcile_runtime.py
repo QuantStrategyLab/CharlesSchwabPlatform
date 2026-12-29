@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from quant_platform_kit.common.broker_reconciliation import BrokerReconciliationEvidence
-from us_equity_strategies.research.c4_shadow_zero_submit_cycle import (
+from quant_strategies.research.c4_shadow_zero_submit_cycle import (
     consume_c4_shadow_zero_submit_cycle,
 )
 

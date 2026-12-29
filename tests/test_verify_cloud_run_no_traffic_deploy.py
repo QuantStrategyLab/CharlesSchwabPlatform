@@ -54,7 +54,7 @@ def isolated_execution(monkeypatch):
     original_import = builtins.__import__
 
     def no_business(name, *args, **kwargs):
-        if name.split(".")[0] in {"charles_schwab_platform", "main", "application", "strategy_registry", "us_equity_strategies", "quant_platform_kit", "schwab", "notifications"}:
+        if name.split(".")[0] in {"charles_schwab_platform", "main", "application", "strategy_registry", "quant_strategies", "quant_platform_kit", "schwab", "notifications"}:
             calls.append("business-import")
             raise AssertionError("Business import is forbidden")
         return original_import(name, *args, **kwargs)
@@ -107,10 +107,10 @@ def projection(*, candidate=False):
 def write_repository(directory):
     directory.mkdir()
     (directory / "pyproject.toml").write_text(
-        '[project]\nname="synthetic-app"\ndependencies=["UsEquityStrategies @ git+https://example.invalid/UsEquityStrategies.git@' + PIN + '"]\n', encoding="utf-8")
-    (directory / "qsl.toml").write_text('[qsl.requires]\nus_equity_strategies="' + PIN + '"\n', encoding="utf-8")
+        '[project]\nname="synthetic-app"\ndependencies=["QuantStrategies @ git+https://example.invalid/QuantStrategies.git@' + PIN + '"]\n', encoding="utf-8")
+    (directory / "qsl.toml").write_text('[qsl.requires]\nquant_strategies="' + PIN + '"\n', encoding="utf-8")
     (directory / "uv.lock").write_text(
-        'version=1\n[[package]]\nname="us-equity-strategies"\nversion="0.0.0"\nsource={git="https://example.invalid/UsEquityStrategies.git?rev=' + PIN + '#' + PIN + '"}\n', encoding="utf-8")
+        'version=1\n[[package]]\nname="quant-strategies"\nversion="0.0.0"\nsource={git="https://example.invalid/QuantStrategies.git?rev=' + PIN + '#' + PIN + '"}\n', encoding="utf-8")
 
 
 @pytest.fixture
@@ -719,7 +719,7 @@ for name in ("mkdir", "remove", "unlink", "rmdir", "rename", "replace", "chmod",
     setattr(os, name, forbidden("write"))
 original_import = builtins.__import__
 def safe_import(name, *args, **kwargs):
-    if name.split(".")[0] in {"charles_schwab_platform", "main", "application", "strategy_registry", "us_equity_strategies", "quant_platform_kit", "schwab", "notifications"}:
+    if name.split(".")[0] in {"charles_schwab_platform", "main", "application", "strategy_registry", "quant_strategies", "quant_platform_kit", "schwab", "notifications"}:
         return forbidden("business-import")()
     return original_import(name, *args, **kwargs)
 builtins.__import__ = safe_import

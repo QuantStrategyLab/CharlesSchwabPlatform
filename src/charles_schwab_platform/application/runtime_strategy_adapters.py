@@ -15,7 +15,7 @@ from quant_platform_kit.common.strategy_plugins import (
     translate_strategy_plugin_value,
 )
 from quant_platform_kit.common.runtime_inputs import build_account_state_from_portfolio_snapshot
-from us_equity_strategies.cash_only_equity import (
+from quant_strategies.cash_only_equity import (
     normalize_account_state_from_snapshot,
 )
 from charles_schwab_platform.notifications.block_reason import decision_block_reason

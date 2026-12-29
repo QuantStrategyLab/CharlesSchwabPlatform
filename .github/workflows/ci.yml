@@ -80,8 +80,8 @@ jobs:
           )"
           echo "ref=${ref}" >> "$GITHUB_OUTPUT"
 
-      - name: Resolve UsEquityStrategies ref
-        id: us-equity-strategies-ref
+      - name: Resolve QuantStrategies ref
+        id: quant-strategies-ref
         run: |
           set -euo pipefail
           ref="$(python3 - <<'PY'
@@ -89,9 +89,9 @@ jobs:
           import re
 
           lockfile = Path("uv.lock").read_text(encoding="utf-8")
-          refs = set(re.findall(r"UsEquityStrategies\.git\?rev=([a-f0-9]{40})", lockfile))
+          refs = set(re.findall(r"QuantStrategies\.git\?rev=([a-f0-9]{40})", lockfile))
           if len(refs) != 1:
-              raise SystemExit("uv.lock must contain exactly one UsEquityStrategies git ref")
+              raise SystemExit("uv.lock must contain exactly one QuantStrategies git ref")
           print(refs.pop())
           PY
           )"
@@ -104,12 +104,12 @@ jobs:
           ref: ${{ steps.quant-platform-kit-ref.outputs.ref }}
           path: external/QuantPlatformKit
 
-      - name: Checkout UsEquityStrategies
+      - name: Checkout QuantStrategies
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          repository: QuantStrategyLab/UsEquityStrategies
-          ref: ${{ steps.us-equity-strategies-ref.outputs.ref }}
-          path: external/UsEquityStrategies
+          repository: QuantStrategyLab/QuantStrategies
+          ref: ${{ steps.quant-strategies-ref.outputs.ref }}
+          path: external/QuantStrategies
 
       - name: Setup Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -135,7 +135,7 @@ jobs:
           set -euo pipefail
           uv run --no-sync python - <<'PY'
           from quant_platform_kit.common.port_adapters import CallableNotificationPort, CallablePortfolioPort
-          from us_equity_strategies import resolve_canonical_profile
+          from quant_strategies import resolve_canonical_profile
 
           assert CallableNotificationPort
           assert CallablePortfolioPort
@@ -145,12 +145,12 @@ jobs:
       - name: Install editable shared repositories
         env:
           QPK_REF: ${{ steps.quant-platform-kit-ref.outputs.ref }}
-          UES_REF: ${{ steps.us-equity-strategies-ref.outputs.ref }}
+          UES_REF: ${{ steps.quant-strategies-ref.outputs.ref }}
         run: |
           set -euo pipefail
           test "$(git -C external/QuantPlatformKit rev-parse HEAD)" = "${QPK_REF}"
-          test "$(git -C external/UsEquityStrategies rev-parse HEAD)" = "${UES_REF}"
-          uv pip install --no-deps -e external/QuantPlatformKit -e external/UsEquityStrategies
+          test "$(git -C external/QuantStrategies rev-parse HEAD)" = "${UES_REF}"
+          uv pip install --no-deps -e external/QuantPlatformKit -e external/QuantStrategies
 
       - name: Verify editable lane shared test imports
         env:
@@ -161,7 +161,7 @@ jobs:
           uv run --no-sync python -m pytest -q -p test_support.pytest_provenance \
             --shared-import-mode pinned-checkout \
             --qpk-source installed-lock --ues-source pinned-checkout \
-            --ues-checkout external/UsEquityStrategies tests/test_shared_import_contract.py
+            --ues-checkout external/QuantStrategies tests/test_shared_import_contract.py
 
       - name: Run PAPER admission integration contract tests
         run: |

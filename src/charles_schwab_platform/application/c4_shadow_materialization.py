@@ -18,7 +18,7 @@ from quant_platform_kit.common.broker_reconciliation import (
     BrokerReconciliationEvidence,
     calculate_broker_observation_sha256,
 )
-from us_equity_strategies.research.c4_shadow_zero_submit_cycle import (
+from quant_strategies.research.c4_shadow_zero_submit_cycle import (
     consume_c4_shadow_zero_submit_cycle,
 )
 

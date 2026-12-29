@@ -22,7 +22,7 @@ spec.loader.exec_module(admission)
 def recovery(monkeypatch):
     from quant_platform_kit.common.live_continuity import runtime_target_fingerprint
 
-    declared_ues = tomllib.loads((ROOT / "qsl.toml").read_text())["qsl"]["requires"]["us_equity_strategies"]
+    declared_ues = tomllib.loads((ROOT / "qsl.toml").read_text())["qsl"]["requires"]["quant_strategies"]
     target = {
         "platform_id": "schwab", "service_name": "synthetic-service",
         "strategy_profile": "soxl_soxx_trend_income", "execution_mode": "live",

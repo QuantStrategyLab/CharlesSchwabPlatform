@@ -140,11 +140,11 @@ def verify_production_ues_pin(*, service: str, service_json: Mapping[str, Any], 
 
     project = tomllib.loads((repository / "pyproject.toml").read_text())
     dependencies = project.get("project", {}).get("dependencies", [])
-    pins = [re.search(r"UsEquityStrategies\.git@([0-9a-f]{40})$", item, re.IGNORECASE) for item in dependencies if isinstance(item, str)]
+    pins = [re.search(r"QuantStrategies\.git@([0-9a-f]{40})$", item, re.IGNORECASE) for item in dependencies if isinstance(item, str)]
     project_pins = [match.group(1) for match in pins if match]
-    config_pin = tomllib.loads((repository / "qsl.toml").read_text()).get("qsl", {}).get("requires", {}).get("us_equity_strategies")
+    config_pin = tomllib.loads((repository / "qsl.toml").read_text()).get("qsl", {}).get("requires", {}).get("quant_strategies")
     packages = tomllib.loads((repository / "uv.lock").read_text()).get("package", [])
-    locked = [item.get("source", {}).get("git", "") for item in packages if item.get("name") == "us-equity-strategies"]
+    locked = [item.get("source", {}).get("git", "") for item in packages if item.get("name") == "quant-strategies"]
     lock_pins = [re.search(r"[?&]rev=([0-9a-f]{40})#([0-9a-f]{40})$", item) for item in locked]
     locked_pins = [match.group(1) for match in lock_pins if match and match.group(1) == match.group(2)]
     if project_pins != [expected] or config_pin != expected or locked_pins != [expected]:

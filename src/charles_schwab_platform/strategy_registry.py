@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from us_equity_strategies import (
+from quant_strategies import (
     get_platform_runtime_adapter,
     get_runtime_enabled_profiles,
     get_strategy_catalog,
