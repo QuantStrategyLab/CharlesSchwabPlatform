@@ -6,24 +6,10 @@ from .display_names import display_name
 
 from quant_platform_kit.common.operational_notification_localization import resolve_operational_notification_locale
 
-import re
-
 from quant_platform_kit.common.notification_localization import (
     merge_strategy_plugin_i18n as _merge_strategy_plugin_i18n,
     translator_uses_zh,
 )
-
-_TELEGRAM_MARKET_SYMBOL_LINK_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Z0-9]{1,12})\.([A-Z]{2,4})(?![A-Za-z0-9_])")
-_TELEGRAM_MARKET_SYMBOL_LINK_JOINER = "\u2060"
-
-
-def _break_telegram_market_symbol_auto_links(value) -> str:
-    text = str(value or "")
-    return _TELEGRAM_MARKET_SYMBOL_LINK_RE.sub(
-        lambda match: f"{match.group(1)}.{_TELEGRAM_MARKET_SYMBOL_LINK_JOINER}{match.group(2)}",
-        text,
-    )
-
 
 SIGNAL_ICONS = {
     "hold": "💎",
@@ -432,34 +418,3 @@ def build_strategy_display_name(translate_fn):
         return str(profile or "").strip()
 
     return strategy_display_name
-
-
-def build_sender(token, chat_id, *, requests_module=None):
-    if requests_module is None:
-        import requests as requests_module
-
-    def send_tg_message(message) -> bool:
-        if not token or not chat_id:
-            return False
-        url = f"https://api.telegram.org/bot{token}/sendMessage"
-        try:
-            response = requests_module.post(
-                url,
-                json={"chat_id": chat_id, "text": _break_telegram_market_symbol_auto_links(message)},
-                timeout=15,
-            )
-            status_code = int(getattr(response, "status_code", 200) or 200)
-            if status_code < 200 or status_code >= 300:
-                print(f"Telegram send failed: HTTP {status_code}", flush=True)
-                return False
-            load_payload = getattr(response, "json", None)
-            payload = load_payload() if callable(load_payload) else None
-            if isinstance(payload, dict) and payload.get("ok") is False:
-                print("Telegram send failed: negative API acknowledgement", flush=True)
-                return False
-        except Exception as exc:
-            print(f"Telegram send failed: {type(exc).__name__}", flush=True)
-            return False
-        return True
-
-    return send_tg_message

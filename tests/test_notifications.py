@@ -14,29 +14,9 @@ requests_stub.post = lambda *args, **kwargs: None
 
 with patch.dict(sys.modules, {"requests": requests_stub}):
     from charles_schwab_platform.notifications.renderers import render_heartbeat_notification, render_trade_notification
-    from charles_schwab_platform.notifications.telegram import build_sender, build_signal_text, build_strategy_display_name, build_translator
+    from charles_schwab_platform.notifications.telegram import build_signal_text, build_strategy_display_name, build_translator
 
 from charles_schwab_platform.strategy_registry import SUPPORTED_STRATEGY_PROFILES
-
-
-class FakeRequests:
-    def __init__(self, *, status_code=200, payload=None):
-        self.calls = []
-        self.status_code = status_code
-        self.payload = {"ok": True} if payload is None else payload
-
-    def post(self, url, json, timeout):
-        self.calls.append((url, json, timeout))
-        return FakeResponse(self.status_code, self.payload)
-
-
-class FakeResponse:
-    def __init__(self, status_code, payload):
-        self.status_code = status_code
-        self._payload = payload
-
-    def json(self):
-        return self._payload
 
 
 class NotificationTests(unittest.TestCase):
@@ -476,23 +456,6 @@ class NotificationTests(unittest.TestCase):
     def test_build_signal_text_formats_icon_and_label(self):
         signal_text = build_signal_text(build_translator("en"))
         self.assertEqual(signal_text("hold"), "💎 Trend Hold")
-
-    def test_build_sender_posts_to_telegram(self):
-        fake_requests = FakeRequests()
-        sender = build_sender("token-1", "chat-1", requests_module=fake_requests)
-        self.assertTrue(sender("SOXL.US and 00700.HK"))
-        self.assertEqual(len(fake_requests.calls), 1)
-        url, payload, timeout = fake_requests.calls[0]
-        self.assertIn("token-1", url)
-        self.assertEqual(payload["chat_id"], "chat-1")
-        self.assertEqual(payload["text"], "SOXL.\u2060US and 00700.\u2060HK")
-        self.assertEqual(timeout, 15)
-
-    def test_build_sender_returns_false_when_telegram_rejects_message(self):
-        fake_requests = FakeRequests(payload={"ok": False, "description": "chat not found"})
-        sender = build_sender("token-1", "chat-1", requests_module=fake_requests)
-
-        self.assertIs(sender("rebalance"), False)
 
 
 if __name__ == "__main__":

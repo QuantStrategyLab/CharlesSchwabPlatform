@@ -167,24 +167,6 @@ def _optional_int(raw_value: str | None) -> int | None:
     return int(value)
 
 
-def resolve_strategy_profile(raw_value: str | None = None) -> str:
-    """Resolve strategy profile from RUNTIME_TARGET_JSON (via raw_value).
-
-    The deprecated STRATEGY_PROFILE env-var fallback was removed because
-    RUNTIME_TARGET_JSON is the single source of truth.  Callers must pass
-    the value extracted from the runtime target.
-    """
-    if raw_value is None:
-        raise EnvironmentError(
-            "RUNTIME_TARGET_JSON must contain strategy_profile; "
-            "the deprecated STRATEGY_PROFILE env var is no longer read"
-        )
-    return resolve_strategy_definition(
-        raw_value,
-        platform_id=SCHWAB_PLATFORM,
-    ).profile
-
-
 def _load_trusted_runtime_risk_policy() -> Mapping[str, Any] | None:
     """Read risk limits only from the deployment runtime target JSON."""
     raw_target = os.getenv("RUNTIME_TARGET_JSON")
