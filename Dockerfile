@@ -4,8 +4,7 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_NO_CACHE=1 \
-    PATH="/app/.venv/bin:${PATH}" \
-    PORT=8080
+    PATH="/app/.venv/bin:${PATH}"
 
 WORKDIR /app
 
@@ -17,4 +16,4 @@ COPY . .
 RUN python -m pip install --upgrade pip uv \
     && uv sync --frozen --no-dev
 
-CMD ["gunicorn", "--bind", ":8080", "--workers", "1", "--threads", "1", "--timeout", "300", "charles_schwab_platform.main:app"]
+# Each job supplies its own python -m scripts.<module> command.

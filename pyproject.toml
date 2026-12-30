@@ -30,9 +30,6 @@ test = [
     "ruff",
 ]
 
-[project.scripts]
-schwab-d1-no-order-acceptance = "charles_schwab_platform.entrypoints.d1_no_order_acceptance:main"
-
 [tool.coverage.run]
 branch = true
 source = ["src/charles_schwab_platform"]
