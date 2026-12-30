@@ -2,28 +2,7 @@
 from __future__ import annotations
 
 import hashlib
-import re
 from collections.abc import Mapping, Sequence
-
-
-def decision_block_reason(decision) -> dict:
-    """Read the gate's emitted values; never duplicate or configure its limits."""
-    diagnostics = getattr(decision, "diagnostics", None)
-    if not isinstance(diagnostics, Mapping) or diagnostics.get("risk_gate") != "REJECT":
-        return {}
-    if "rejected:circuit_breaker" not in (getattr(decision, "risk_flags", ()) or ()):
-        return {}
-    reason = diagnostics.get("reason")
-    if not isinstance(reason, str) or len(reason) > 128:
-        return {}
-    match = re.fullmatch(r"连续亏损 ([0-9]{1,9}) 笔 > ([0-9]{1,9}) 熔断", reason)
-    if match is None:
-        return {}
-    observed, limit = map(int, match.groups())
-    if type(diagnostics.get("consecutive_losses")) is not int or diagnostics["consecutive_losses"] != observed:
-        return {}
-    return clean_block_reason({"reason_code": "consecutive_loss_limit_exceeded",
-                               "observed_value": observed, "limit": limit})
 
 
 def clean_block_reason(value) -> dict:

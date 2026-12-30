@@ -1,11 +1,9 @@
 """Synthetic adverse cases for report-only forward accounting qualification."""
 from copy import deepcopy
 from datetime import datetime, timezone
-from types import SimpleNamespace
 
 import pytest
 
-from charles_schwab_platform.application.account_observation import build_account_observation
 from scripts import publish_account_facts_from_reports as publisher
 from test_publish_account_facts_from_reports import _valid_report
 
@@ -25,22 +23,6 @@ def project(report):
 def report_at(when='2026-11-04T00:01:00Z'):
     return _valid_report(observed_at=when, run_id='20261103T050000Z',
                          started_at='2026-11-03T05:00:00Z', finished_at='2026-11-04T00:02:00Z')
-
-
-def test_stock_scope_never_claims_full_account_completeness():
-    snapshot = SimpleNamespace(as_of=datetime(2026, 11, 3, 6, tzinfo=timezone.utc),
-        total_equity=100, positions=(), metadata={'account_hash': 'synthetic',
-        'total_equity_source': 'broker_liquidation_value', 'broker_stock_inventory': {
-            'positions_field_present': True, 'native_positions_count': 1,
-            'positions': [{'instrument': {'assetType': 'OPTION', 'symbol': 'FAKE OPTION'},
-                           'longQuantity': '2', 'shortQuantity': '0'}]}})
-    result = build_account_observation(snapshot, net_assets_currency='USD')
-    assert result['broker_reported_positions_complete'] is False
-    assert result['broker_native_position_facts'][0] == {
-        'asset_type': 'OPTION', 'symbol': 'FAKE OPTION', 'long_quantity': '2',
-        'short_quantity': '0', 'quantity': '2',
-    }
-    assert result['broker_reported_positions'] == []
 
 
 @pytest.mark.parametrize('legacy_complete', [True, False])
@@ -122,27 +104,16 @@ def test_replayed_report_is_requalified_without_persisted_success():
     assert second['forward_reconciliation']['complete'] is False
 
 
-@pytest.mark.parametrize('bad', [False, True])
-def test_pinned_same_response_collection_window_is_preserved_only_with_digest_and_time_binding(bad):
-    snapshot = SimpleNamespace(as_of=datetime(2026, 11, 3, 6, tzinfo=timezone.utc),
-        total_equity=100, positions=(), metadata={'account_hash': 'synthetic',
-        'total_equity_source': 'broker_liquidation_value', 'source_digest_sha256': 'a' * 64,
-        'schwab_position_quantities': {
-            'source_digest_sha256': ('b' if bad else 'a') * 64,
-            'observation_started_at': '2026-11-03T05:59:57Z',
-            'observation_completed_at': '2026-11-03T06:00:00Z',
-            'observation_window_valid': True, 'time_semantics': 'client_observation_window'}})
-    obs = build_account_observation(snapshot, net_assets_currency='USD')
-    if bad:
-        assert 'broker_collection_window' not in obs
-    else:
-        assert obs['broker_collection_window']['started_at'] == '2026-11-03T05:59:57Z'
-        report = report_at('2026-11-03T06:00:00Z')
-        report['summary']['account_observation'] = obs
-        timing = project(report)['forward_reconciliation']['timing']
-        assert timing['collection_started_at'] == '2026-11-03T05:59:57Z'
-        assert timing['collection_finished_at'] == '2026-11-03T06:00:00Z'
-        assert timing['source_as_of'] is None
+def test_archived_collection_window_is_preserved():
+    report = report_at('2026-11-03T06:00:00Z')
+    report['summary']['account_observation']['broker_collection_window'] = {
+        'time_semantics': 'client_observation_window',
+        'started_at': '2026-11-03T05:59:57Z', 'finished_at': '2026-11-03T06:00:00Z',
+    }
+    timing = project(report)['forward_reconciliation']['timing']
+    assert timing['collection_started_at'] == '2026-11-03T05:59:57Z'
+    assert timing['collection_finished_at'] == '2026-11-03T06:00:00Z'
+    assert timing['source_as_of'] is None
 
 
 @pytest.mark.parametrize('value', ['2026-11-03T05:00:00.0000001Z', '2026-11-03T05:00:00',

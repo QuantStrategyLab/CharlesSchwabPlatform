@@ -25,8 +25,8 @@ from zoneinfo import ZoneInfo
 
 from quant_platform_kit.common.execution_receipts import attach_execution_receipt
 
-from charles_schwab_platform.application.account_observation import expected_account_hash_from_selector
 from charles_schwab_platform.notifications.report_projection_support import (
+    expected_account_hash_from_selector,
     project_run_summary as _run,
 )
 from scripts.publish_account_facts_from_reports import _report_uri_parts

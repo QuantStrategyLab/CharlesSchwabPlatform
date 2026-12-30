@@ -74,102 +74,24 @@ PRODUCER_REVISION = "charles-schwab-quant-service-00001-synthetic"
 
 
 def production_report(selector_kind="native"):
-    """Use real production resolver/composer/serializer, never import live main."""
-    from decimal import Decimal
-    from types import SimpleNamespace
-
-    from charles_schwab_platform.application.account_observation import build_account_observation
-    from charles_schwab_platform.application.runtime_composer import SchwabRuntimeComposer
-    from charles_schwab_platform.application.runtime_reporting_adapters import build_runtime_reporting_adapters
-    from quant_platform_kit.common.runtime_reports import (
-        build_runtime_report_base,
-        finalize_runtime_report,
+    """Archived report shape, including the normalized selector and native observation."""
+    value = report(account_scope=None, run_id="20261006T200100Z",
+                   diagnostics={"runtime_revision": PRODUCER_REVISION})
+    value.pop("execution_receipt")
+    value["runtime_target"].update(
+        platform_id="schwab", service_name=TARGET["service"], dry_run_only=False,
+        account_selector={"native": [PRODUCER_HASH], "live": ["live"], "omitted": []}[selector_kind],
     )
-    from quant_platform_kit.common.runtime_target import resolve_runtime_target_from_env
-    from charles_schwab_platform.strategy_registry import SCHWAB_PLATFORM
-
-    def forbidden(*_args, **_kwargs):
-        raise AssertionError("No client, persistence or notification in this fixture")
-
-    config = {
-        "platform_id": SCHWAB_PLATFORM,
-        "strategy_profile": TARGET["strategy_profile"],
-        "service_name": TARGET["service"],
-        "account_scope": "live",
-        "dry_run_only": False,
-        "execution_mode": "live",
-    }
-    if selector_kind != "omitted":
-        config["account_selector"] = [
-            PRODUCER_HASH if selector_kind == "native" else "live"
-        ]
-    runtime = resolve_runtime_target_from_env(
-        env={"RUNTIME_TARGET_JSON": json.dumps(config)},
-        expected_platform_id=SCHWAB_PLATFORM,
-    )
-    start = NOW - dt.timedelta(minutes=59)
-    composer = SchwabRuntimeComposer(
-        project_id="charlesschwabquant",
-        service_name=TARGET["service"],
-        secret_id="",
-        app_key=None,
-        app_secret=None,
-        token_path="",
-        strategy_profile=TARGET["strategy_profile"],
-        strategy_domain="us_equity",
-        strategy_display_name="Synthetic",
-        strategy_display_name_localized="Synthetic",
-        notify_lang="en",
-        tg_token=None,
-        tg_chat_id=None,
-        managed_symbols=(),
-        benchmark_symbol="",
-        signal_effective_after_trading_days=1,
-        dry_run_only=False,
-        limit_buy_premium=1.0,
-        sell_settle_delay_sec=0.0,
-        post_sell_refresh_attempts=0,
-        post_sell_refresh_interval_sec=0.0,
-        safe_haven_cash_substitute_threshold_usd=0.0,
-        broker_adapters=None,
-        strategy_adapters=None,
-        client_builder=forbidden,
-        run_id_builder=lambda: start.strftime("%Y%m%dT%H%M%SZ"),
-        event_logger=forbidden,
-        report_builder=build_runtime_report_base,
-        report_persister=forbidden,
-        env_reader=lambda _name, default="": default,
-        printer=forbidden,
-        runtime_target=runtime,
-        reporting_builder=lambda **kwargs: build_runtime_reporting_adapters(
-            clock=lambda: start, **kwargs
-        ),
-    )
-    _, value = composer.build_reporting_adapters().start_run()
-    observation = build_account_observation(
-        SimpleNamespace(
-            metadata={
-                "account_hash": PRODUCER_HASH,
-                "total_equity_source": "broker_liquidation_value",
-            },
-            as_of=start + dt.timedelta(seconds=30),
-            total_equity=Decimal("1.00"),
-        ),
-        net_assets_currency="USD",
-    )
-    assert observation is not None
-    finalize_runtime_report(
-        value,
-        status="ok",
-        finished_at=start + dt.timedelta(minutes=1),
-        summary={"account_observation": observation},
-        diagnostics={"runtime_revision": PRODUCER_REVISION},
-    )
-    return json.loads(json.dumps(value))
+    value["summary"] = {"account_observation": {
+        "account_hash": PRODUCER_HASH, "observed_at": "2026-10-06T20:01:30Z",
+        "net_assets": "1.00", "net_assets_source": "liquidationValue",
+        "net_assets_currency": "USD", "net_assets_currency_source": "owner_confirmed",
+    }}
+    return value
 
 
 @pytest.mark.parametrize("selector_kind", ["native", "live", "omitted"])
-def test_actual_producer_shapes_project_only_with_independent_identity_context(
+def test_archived_producer_shapes_project_only_with_independent_identity_context(
     selector_kind,
 ):
     value = production_report(selector_kind)

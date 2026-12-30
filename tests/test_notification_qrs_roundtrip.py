@@ -8,9 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from charles_schwab_platform.application.runtime_report_summary import summarize_execution_cycle_result
 from charles_schwab_platform.notifications import unified
-from test_unified_notifications import MemoryStore
+from charles_schwab_platform.notifications.digest_snapshot.unified_contract import NotificationEvent, order_identity_digest
 
 SNAPSHOT = Path(__file__).parent / "qrs_snapshot"
 QRS_SHA = "bd3dc79f10b2c0b8048721695885c3f9333a53c6"
@@ -33,39 +32,35 @@ def producer(monkeypatch):
         def now(cls, tz=None):
             return EXPORT_AT.astimezone(tz)
     monkeypatch.setattr(unified, "datetime", Clock)
-    store, reports, uploads, sends = MemoryStore(), [], [], []
-    monkeypatch.setattr(unified, "GCSNotificationStore", lambda *a, **kw: store)
+    reports, uploads = [], []
 
     def run(run_id, orders=()):
         source = dict(schema_version="runtime_report.v1", platform="schwab", strategy_profile="strategy-a",
             service_name="synthetic-service", runtime_target=copy.deepcopy(target), dry_run=False,
             status="ok", run_id=run_id, started_at=SOURCE_AT.isoformat())
-        result = SimpleNamespace(execution=dict(execution_status="completed" if orders else "no_action",
-            broker_submission_done=bool(orders)), submitted_orders=orders, trade_logs=())
-        with unified.notification_context(source):
-            unified.publish_cycle(result, config=SimpleNamespace(dry_run_only=False, strategy_profile="strategy-a"),
-                legacy=lambda: sends.append(run_id) or True)
-        source["summary"] = summarize_execution_cycle_result(result, dry_run=False)
+        from charles_schwab_platform.notifications.digest_snapshot.digest_candidates import cycle_evidence
+        status = "completed" if orders else "no_action"
+        digest = cycle_evidence({"execution_status": status, "broker_submission_done": bool(orders)}, orders)
+        event = NotificationEvent("order_submitted" if orders else "routine_cycle", SOURCE_AT,
+            platform_id="schwab", strategy_profile="strategy-a", opaque_account_uid="opaque-a",
+            target_id="target-a", source_run_id=run_id, order_count=digest["order_count"],
+            fill_count=digest["fill_count"], order_execution_digest=(
+                order_identity_digest(json.dumps([order["broker_order_id"] for order in orders])) if orders else None))
+        source["summary"] = dict(execution_status=status, notification_digest=digest,
+                                 notification_events=[event.to_candidate()])
         reports.append(source)
         return source
 
     def read(args):
         if args[0] == "ls":
-            if "/notification-events/" in args[-1]:
-                return [{"url": f"gs://synthetic-store/candidates/schwab/notification-events/2026-10-16/{key}.json"}
-                    for key in store.facts]
             return [{"url": f"gs://synthetic-store/archive/charles_schwab/strategy-a/2026-10/{i}.json",
                 "metadata": {"updated": SOURCE_AT.isoformat()}} for i in range(len(reports))]
         key = args[-1].rsplit("/", 1)[-1].split(".")[0]
-        if "/notification-events/" in args[-1]:
-            return {"event": copy.deepcopy(store.facts[key][0])}
         return copy.deepcopy(reports[int(key)])
 
-    real_export = unified.emit_completed_candidates
     def export(_env, **kwargs):
-        return real_export(env, now=EXPORT_AT, read=read, upload=lambda uri, body: uploads.append(json.loads(body)), **kwargs)
-    monkeypatch.setattr(unified, "emit_completed_candidates", export)
-    return SimpleNamespace(run=run, export=export, store=store, reports=reports, uploads=uploads, sends=sends, env=env)
+        return unified.emit_completed_candidates(env, now=EXPORT_AT, read=read, upload=lambda uri, body: uploads.append(json.loads(body)), **kwargs)
+    return SimpleNamespace(run=run, export=export, reports=reports, uploads=uploads, env=env)
 
 
 def qrs_roundtrip(monkeypatch, tmp_path, payloads, *, locale="zh"):
@@ -103,9 +98,10 @@ def test_real_producer_qrs_roundtrip_two_runs_zero_orders_order_and_duplicate(mo
         "fills": [{"execution_id": "synthetic-fill-a"}, {"execution_id": "synthetic-fill-b"}]},) if with_order else ()
     producer.run("business-b", orders)
     producer.reports.append(copy.deepcopy(first))  # repeated archive observation
-    for _ in range(2):
-        unified.publish_receipt(lambda: pytest.fail("healthy business receipt must be covered"),
-            kind="healthy_heartbeat", reason="receipt_observed", source_report=first)
+    receipt_event = NotificationEvent("healthy_heartbeat", SOURCE_AT, platform_id="schwab",
+        strategy_profile="strategy-a", opaque_account_uid="opaque-a", target_id="target-a",
+        source_run_id=first["run_id"], incident_reason="receipt_observed").to_candidate()
+    assert producer.export(producer.env, observed_events=[receipt_event, receipt_event])["uploaded"] is True
     output = producer.uploads[-1]
     assert len(output["runs"]) == 2
     assert {row["source_run_id"] for row in output["runs"]} == {"business-a", "business-b"}
@@ -125,7 +121,6 @@ def test_real_producer_qrs_roundtrip_two_runs_zero_orders_order_and_duplicate(mo
     assert zero["field_status"]["order_count"] == "known"
     assert "全窗口统计未知" not in text and "覆盖不完整" not in text
     assert f"订单：{int(with_order)}" in text
-    assert producer.sends == []
     assert receipt["total_fills_status"] == "known"
 
 
@@ -144,7 +139,7 @@ def test_notification_snapshots_match_recorded_source_hashes():
     }
 
 
-def test_observed_business_run_must_be_in_the_actual_export_before_heartbeat_deferral(producer):
+def test_observed_business_run_must_be_in_the_actual_export_before_publication(producer):
     producer.run("business-a")
     with pytest.raises(ValueError, match="observed_run_not_covered"):
         producer.export(producer.env, required_runs=[("schwab", "opaque-a", "target-a", "strategy-a", "missing-business")])

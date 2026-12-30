@@ -4,10 +4,8 @@ Rules for AI assistants and maintainers in `CharlesSchwabPlatform`. Reusable PR 
 
 ## What this repository is
 
-Charles Schwab US equity execution runtime: authentication, order placement,
-dry-run and live gating, notifications and Cloud Run deployment. Strategy logic
-lives in `QuantStrategies`; snapshot artifacts come from
-`QuantResearch`.
+Schwab portfolio book, account reporting and daily digest jobs. The shared
+portfolio runner lives in `QuantPlatformKit`.
 
 ## Stack
 
@@ -16,12 +14,10 @@ QuantPlatformKit and QuantStrategies at pinned revisions.
 
 ## Layout
 
-- `src/charles_schwab_platform/application/` — execution, reconciliation and runtime services.
-- `src/charles_schwab_platform/entrypoints/`, `src/charles_schwab_platform/main.py`, `gunicorn.conf.py` — service entry points.
-- `src/charles_schwab_platform/strategy_loader.py` and `src/charles_schwab_platform/strategy_registry.py` — strategy loading and registry.
-- `src/charles_schwab_platform/notifications/` — notification composition and routing.
-- `scripts/` — operator and evidence tooling.
-- `docs/` — runtime, reconciliation and notification contracts.
+- `src/charles_schwab_platform/application/` — portfolio broker, stock inventory and account facts.
+- `src/charles_schwab_platform/notifications/` — archive readers and digest projection.
+- `scripts/` — job entry points, token renewal and report tools.
+- `docs/` — job configuration and reporting contracts.
 - `tests/` — offline regression and workflow contract tests.
 
 ## Local checks
@@ -36,8 +32,7 @@ uv run --no-sync ruff check --exclude external .
 uv run --no-sync python -m pytest -q tests
 ```
 
-CI additionally verifies frozen shared artifacts, the paper admission contract,
-the notification delivery gates and the no-traffic deployment workflow.
+CI additionally verifies frozen shared artifacts and pinned imports.
 
 Organization documentation rules run in CI via `QuantStrategyLab/.github/.github/workflows/docs-acceptance.yml` (`Documentation check`), or offline with a sibling `QuantStrategyLab/.github` checkout (`git clone https://github.com/QuantStrategyLab/.github ../.github && python3 ../.github/scripts/check_style.py --root . --phase 2`).
 
@@ -94,4 +89,4 @@ cloud/IAM/secret changes, real notifications or billing.
 Normal disable and re-enable reuse the valid baseline and existing authorized
 configuration. Research, complete historical reconstruction and custom recovery
 tooling are not universal prerequisites; preserve identity, risk and execution
-claim protections. See [Schwab recovery](docs/schwab-reconciliation-recovery.md).
+claim protections.

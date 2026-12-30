@@ -823,9 +823,19 @@ def test_prepare_preserves_projected_external_flow_only_when_opted_in():
     assert "externalFlow" not in publisher.prepare_sync_payload(body)
 
 
+def _flow_report(rows=None):
+    from test_external_flow_snapshot import TX, END
+    report = _valid_report()
+    report["account_external_flows"] = {
+        "account_hash": "synthetic-account-hash", "period_start": "2026-09-01T00:00:00Z",
+        "period_end": END, "currency": "USD", "transactions": [TX] if rows is None else rows,
+        "daily": True, "source_complete": False,
+    }
+    return report
+
+
 def test_main_uses_same_exact_opt_in_for_projection_and_prepare():
-    from test_request_handling import _run_external_flow_probe
-    _, _, report = _run_external_flow_probe()
+    report = _flow_report()
     project = publisher.project_schwab_account_facts_history
     def fixed_projection(value, **kwargs):
         return project(value, **(kwargs | {"now": datetime(2026, 10, 1, 1, 20, tzinfo=timezone.utc)}))
@@ -849,7 +859,7 @@ def test_main_uses_same_exact_opt_in_for_projection_and_prepare():
 
 @pytest.mark.parametrize("scope", [publisher.POSITIONS_SCOPE, "stocks_only"])
 def test_external_flow_opt_in_preserves_independent_positions_opt_in(scope):
-    from charles_schwab_platform.application.external_flow_snapshot import attach_external_flow_snapshot, collect_external_flow_snapshot
+    from charles_schwab_platform.application.external_flow_snapshot import collect_external_flow_snapshot
     from test_external_flow_snapshot import START, END, TX
     from unittest.mock import Mock
     client = Mock()
@@ -887,10 +897,9 @@ def test_external_flow_opt_in_preserves_independent_positions_opt_in(scope):
 
 @pytest.mark.parametrize("case", ["fresh", "stale", "missing"])
 def test_scheduled_probe_requires_a_fresh_lookback(case, capsys):
-    from test_request_handling import _run_external_flow_probe
     from test_external_flow_snapshot import TX
 
-    _, _, report = _run_external_flow_probe(rows=[TX | {"type": "ELECTRONIC_FUND", "time": "2026-09-10T10:00:00Z"}])
+    report = _flow_report([TX | {"type": "ELECTRONIC_FUND", "time": "2026-09-10T10:00:00Z"}])
     if case == "missing":
         report.pop("account_external_flows")
     prefix = "gs://example-bucket/execution-reports/charles_schwab/soxl_soxx_trend_income/"
@@ -965,7 +974,6 @@ def _project_completed_risk_block(source):
 def test_completed_risk_block_preserves_account_facts_and_execution_rejection(reason_codes):
     import copy
     from charles_schwab_platform.notifications.approved_gates import report_gate_reasons
-    from scripts.execution_report_heartbeat import _is_accepted_report
     from test_notification_approved_gates import CONSECUTIVE, DAILY
 
     reasons = {"consecutive": [CONSECUTIVE], "daily": [DAILY], "both": [CONSECUTIVE, DAILY]}[reason_codes]
@@ -979,7 +987,6 @@ def test_completed_risk_block_preserves_account_facts_and_execution_rejection(re
     assert body["broker_reported_balances"][0]["net_assets"] == "123.45"
     assert body["cash"][0]["cash_balance"] == "12.34"
     assert body["broker_reported_positions"][0]["symbol"] == "FAKE"
-    assert _is_accepted_report(source)[0] is False
     assert report_gate_reasons(source, observed_at=datetime(2026, 10, 1, 1, 20, tzinfo=timezone.utc)) == reasons
     assert source == before
 

@@ -163,26 +163,6 @@ jobs:
             --qpk-source installed-lock --ues-source pinned-checkout \
             --ues-checkout external/QuantStrategies tests/test_shared_import_contract.py
 
-      - name: Run PAPER admission integration contract tests
-        run: |
-          set -euo pipefail
-          uv run --no-sync pytest -q \
-            tests/test_runtime_config_support.py::RuntimeConfigSupportTests::test_reads_schwab_dry_run_only_flag \
-            tests/test_runtime_config_support.py::RuntimeConfigSupportTests::test_reads_runtime_target_enabled_flag \
-            tests/test_runtime_composer.py \
-            tests/test_build_cloud_run_env_sync_plan.py \
-            tests/test_rebalance_service.py::RebalanceServiceTests::test_run_strategy_core_dry_run_skips_submit_and_marks_message \
-            tests/test_rebalance_service.py::RebalanceServiceTests::test_run_strategy_skips_when_execution_marker_already_exists \
-            tests/test_request_handling.py::RequestHandlingTests::test_handle_schwab_dry_run_uses_dry_run_override \
-            tests/test_request_handling.py::RequestHandlingTests::test_handle_schwab_dry_run_stays_silent_when_market_closed \
-            tests/test_runtime_broker_adapters.py \
-            tests/test_signal_provenance.py \
-            tests/test_trend_ma_window_required.py \
-            tests/test_verify_image_ues_release_binding.py \
-            tests/test_broker_reconciliation.py \
-            tests/test_execution_uncertainty.py \
-            tests/test_deployed_runtime_target_admission.py
-
       - name: Verify account facts publisher
         run: |
           set -euo pipefail
@@ -193,31 +173,18 @@ jobs:
             tests/test_schwab_native_identity.py \
             tests/test_schwab_token_secret_readiness.py \
             tests/test_publish_account_facts_from_reports.py \
-            tests/test_account_observation.py \
-            tests/test_schwab_stock_inventory.py \
-            tests/test_runtime_monitor_workflows.py \
-            tests/test_rebalance_service.py
+            tests/test_schwab_stock_inventory.py
 
-      - name: Verify notification results and delivery gates
+      - name: Verify portfolio, account report and digest jobs
         run: |
           set -euo pipefail
-          uv run --no-sync pytest -q \
-            tests/test_risk_gate_notification_result.py \
-            tests/test_runtime_notification_i18n.py \
-            tests/test_notifications.py \
-            tests/test_notification_quiet.py \
-            tests/test_notification_events.py \
-            tests/test_compact_notification_adapter.py \
-            tests/test_runtime_notification_adapters.py
+          uv run --no-sync python -m pytest -q \
+            tests/test_portfolio_start.py \
+            tests/test_portfolio_broker.py \
+            tests/test_report_account.py \
+            tests/test_publish_digest_before_read.py
 
-      - name: Verify no-traffic deployment workflow
-        run: |
-          set -euo pipefail
-          bash tests/test_safe_no_traffic_deploy_workflow.sh
-          bash tests/test_sync_cloud_run_env_workflow.sh
-          uv run --no-sync pytest -q tests/test_env_sync_drift_check.py
-
-      - name: Verify daily digest evidence and full offline regression suite
+      - name: Run full offline regression suite
         env:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
           PYTHONPATH: .
@@ -247,9 +214,6 @@ jobs:
         run: |
           set -euo pipefail
           uv run --no-sync ruff check --exclude external .
-
-      - name: Check architecture boundaries
-        run: PYTHONPATH=src uvx --from import-linter==2.1 lint-imports
 
       - name: Run pyright on typed core modules
         run: uvx pyright==1.1.407

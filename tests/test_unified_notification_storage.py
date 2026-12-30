@@ -1,4 +1,5 @@
 import copy
+import datetime as dt
 import json
 
 import pytest
@@ -6,7 +7,9 @@ from google.api_core.exceptions import NotFound, PreconditionFailed
 from google.cloud import storage
 
 from charles_schwab_platform.notifications import unified
-from test_unified_notifications import NOW, event
+from charles_schwab_platform.notifications.digest_snapshot.unified_contract import NotificationEvent
+
+NOW = dt.datetime(2026, 10, 16, 19, 45, tzinfo=dt.timezone.utc)
 
 
 @pytest.fixture
@@ -47,41 +50,6 @@ def fake_gcs(monkeypatch):
     return objects, calls, failures, env
 
 
-def test_real_gcs_adapter_uses_shared_atomic_claim_before_one_send(fake_gcs):
-    objects, calls, _, env = fake_gcs
-    sends = []
-    for run in ("runtime-a", "monitor-b"):
-        # Distinct adapters represent cold workers sharing the same cloud store.
-        store = unified.GCSNotificationStore(env, client=object())
-        unified.route(event(run=run), env=env, store=store, legacy=lambda: sends.append("alert") or True)
-    assert sends == ["alert"]
-    marker_writes = [kwargs for method, uri, kwargs in calls if method == "upload" and "/notification-markers/" in uri]
-    assert marker_writes and all("if_generation_match" in kwargs for kwargs in marker_writes)
-    assert all(kwargs.get("retry") is None for _, _, kwargs in calls)
-    assert any(json.loads(body).get("delivery_status") == "uncertain" for _, body in objects.values())
-
-
-def test_unknown_claim_response_is_never_retried_or_sent(fake_gcs):
-    _, _, failures, env = fake_gcs
-    failures["lose_marker_response"] = True
-    sends = []
-    for run in ("a", "b"):
-        unified.route(event(run=run), env=env, store=unified.GCSNotificationStore(env, client=object()),
-            legacy=lambda: sends.append("unsafe") or True)
-    assert not sends
-
-
-def test_immutable_candidate_readback_proves_duplicates_and_rejects_conflict(fake_gcs):
-    _, _, _, env = fake_gcs
-    store = unified.GCSNotificationStore(env, client=object())
-    fact = event("routine_cycle", order_count=0).to_candidate()
-    assert store.persist(fact, {"runs": []})
-    assert store.persist(fact, {"runs": []})
-    changed = {**fact, "order_count": 1}
-    with pytest.raises(ValueError, match="candidate_conflict"):
-        store.persist(changed, {"runs": []})
-
-
 @pytest.mark.parametrize("missing_source", [False, True])
 @pytest.mark.parametrize("duplicate_source", [False, True, "conflict"])
 def test_completed_archive_counts_runs_once_and_attaches_noncounting_facts(missing_source, duplicate_source):
@@ -95,9 +63,10 @@ def test_completed_archive_counts_runs_once_and_attaches_noncounting_facts(missi
         "service_name": "synthetic-service", "runtime_target": target, "dry_run": False, "status": "ok",
         "run_id": "source-run", "started_at": NOW.isoformat(), "summary": {"notification_digest": {
             "schema_version": "qsl.notification_cycle.v1", "order_count": 0, "fill_count": None, "routine": True, "dry_run": False}}}
-    facts = [event("routine_cycle", run="missing-run" if missing_source else "source-run", order_count=0).to_candidate(),
-             event("healthy_heartbeat", run="monitor-run").to_candidate()]
-    source["summary"]["notification_events"] = facts[:1]
+    fact = NotificationEvent("routine_cycle", NOW, platform_id="schwab", target_id="target-a",
+        opaque_account_uid="opaque-a", strategy_profile="strategy-a",
+        source_run_id="missing-run" if missing_source else "source-run", order_count=0).to_candidate()
+    source["summary"]["notification_events"] = [fact]
     def read(args):
         if args[0] == "ls":
             if "/notification-events/" in args[-1]:
@@ -111,7 +80,6 @@ def test_completed_archive_counts_runs_once_and_attaches_noncounting_facts(missi
             payload["status"] = "error"
         return payload
     uploads = []
-    import datetime as dt
     if duplicate_source == "conflict" or missing_source:
         with pytest.raises(ValueError, match="source_run_conflict" if duplicate_source == "conflict" else "event_identity_unknown"):
             unified.emit_completed_candidates(env, now=NOW.replace(hour=23), read=read, upload=lambda *a: uploads.append(a))
@@ -121,7 +89,7 @@ def test_completed_archive_counts_runs_once_and_attaches_noncounting_facts(missi
     assert result["uploaded"] and len(uploads) == 1
     row = json.loads(uploads[0][1])["runs"][0]
     assert row["cycle_count"] == 1 and row["order_count"] == (None if missing_source else 0) and row["fill_count"] is None
-    assert row["notification_events"] == facts[:1]
+    assert row["notification_events"] == [fact]
     assert row["actually_ran"] is True
     assert row["source_run_id"] == "source-run"
     if missing_source:

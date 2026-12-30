@@ -1,30 +1,18 @@
 """Synthetic decision -> report -> candidate regressions; no external operations."""
 import copy
-from dataclasses import replace
-from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 
-from charles_schwab_platform.notifications.block_reason import decision_block_reason, latest_block_reason
-from charles_schwab_platform.application.runtime_report_summary import summarize_execution_cycle_result
+from charles_schwab_platform.notifications.block_reason import latest_block_reason
 from scripts.project_digest_candidates import project_digest_candidates
 from scripts.runtime_daily_report_projection import project_daily_runtime
 from test_runtime_daily_report_projection import report, TARGET, NOW
-from test_nasdaq_dca_prefetched_market_history import _adapters
-
-
-def decision(observed=6, limit=5):
-    return SimpleNamespace(risk_flags=("rejected:circuit_breaker",), diagnostics={
-        "risk_gate": "REJECT", "consecutive_losses": observed,
-        "reason": f"连续亏损 {observed} 笔 > {limit} 熔断"})
 
 
 def blocked_report(observed=6, limit=5):
-    summary = summarize_execution_cycle_result(SimpleNamespace(
-        execution={"execution_status": "blocked", "broker_submission_done": False,
-                   "notification_block_reason": decision_block_reason(decision(observed, limit))},
-        submitted_orders=(), trade_logs=()), dry_run=False)
+    summary = dict(execution_status="blocked", broker_submission_done=False, orders_pending_count=0,
+                   orders_submitted_count=0, notification_block_reason={
+                       "reason_code": "consecutive_loss_limit_exceeded", "observed_value": observed, "limit": limit})
     return report("risk_blocked", summary=summary)
 
 
@@ -45,35 +33,6 @@ def test_values_come_from_completed_gate_and_totals_stay_unknown(observed, limit
         "observed_value": observed, "limit": limit, "order_submitted_this_run": False}
     assert row["order_count"] is None and row["fill_count"] is None
     assert sources == original
-
-
-@pytest.mark.parametrize("change", [
-    {"risk_gate": "APPROVE"}, {"consecutive_losses": True}, {"consecutive_losses": 7},
-    {"reason": "private arbitrary text"}, {"reason": "连续亏损 5 笔 > 5 熔断"},
-])
-def test_unverified_or_malformed_reason_is_not_copied(change):
-    value = decision()
-    value.diagnostics.update(change)
-    assert decision_block_reason(value) == {}
-
-
-def test_plan_annotation_preserves_decision_mapper_arguments_and_existing_plan():
-    value = decision()
-    before = copy.deepcopy(value)
-    original_plan = {"execution": {"execution_status": "blocked"},
-                     "allocation": {"target_mode": "value"}, "account_hash": "synthetic"}
-    mapper = Mock(return_value=copy.deepcopy(original_plan))
-    adapters = replace(_adapters(), strategy_runtime=SimpleNamespace(
-        evaluate=Mock(return_value=SimpleNamespace(decision=value, metadata={"marker": "synthetic"}))),
-        map_strategy_decision_to_plan_fn=mapper)
-    snapshot = object()
-    plan = adapters.resolve_rebalance_plan(qqq_history={}, snapshot=snapshot)
-    assert mapper.call_args.args == (value,)
-    assert mapper.call_args.kwargs == {"snapshot": snapshot, "strategy_profile": adapters.strategy_profile,
-        "runtime_metadata": {"marker": "synthetic", "schwab_execution_policy": {
-            "reserved_cash_floor_usd": 0.0, "reserved_cash_ratio": 0.0, "cash_only_execution": True}}}
-    assert plan["execution"].pop("notification_block_reason") == decision_block_reason(value)
-    assert plan == original_plan and value == before
 
 
 @pytest.mark.parametrize("change", [
@@ -122,7 +81,7 @@ def test_notification_only_metadata_does_not_change_runtime_daily_contract():
 
 
 def test_emitter_passes_only_reports_admitted_for_source_and_account(tmp_path, monkeypatch):
-    from test_emit_digest_candidates import _valid_report_payload, _base_environ, _fact_reader, PREFIX, REVISION
+    from test_emit_digest_candidates import _valid_report_payload, _base_environ, _fact_reader, PREFIX
     from scripts import emit_digest_candidates as emit
     from scripts.publish_runtime_daily_from_reports import ReadBatch
     from quant_platform_kit.common.execution_receipts import build_execution_receipt

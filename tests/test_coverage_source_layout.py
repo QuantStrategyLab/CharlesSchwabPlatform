@@ -78,7 +78,7 @@ def coverage_report_config():
 def declared_production_sources():
     pkg_dir = ROOT / SOURCE_ROOT
     modules = sorted(
-        p.stem for p in pkg_dir.glob("*.py") if p.is_file() and p.name != "__init__.py"
+        p.relative_to(pkg_dir).with_suffix("").as_posix() for p in pkg_dir.rglob("*.py") if p.is_file() and p.name != "__init__.py"
     )
     packages = sorted(
         p.name for p in pkg_dir.iterdir() if p.is_dir() and any(p.rglob("*.py"))
@@ -148,11 +148,13 @@ class CoverageSourceLayoutTests(unittest.TestCase):
             pkg_root = root / SOURCE_ROOT
             pkg_root.mkdir(parents=True)
             (pkg_root / "__init__.py").write_text("", encoding="utf-8")
-            for module in modules:
-                (pkg_root / f"{module}.py").write_text(SYNTHETIC_MODULE, encoding="utf-8")
             for package in packages:
                 (pkg_root / package).mkdir()
                 (pkg_root / package / "__init__.py").write_text("", encoding="utf-8")
+            for module in modules:
+                path = pkg_root / f"{module}.py"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(SYNTHETIC_MODULE, encoding="utf-8")
             (pkg_root / packages[0] / "synthetic_service.py").write_text(
                 SYNTHETIC_MODULE, encoding="utf-8"
             )
@@ -169,7 +171,7 @@ class CoverageSourceLayoutTests(unittest.TestCase):
                 (root / directory / "excluded_module.py").write_text(excluded, encoding="utf-8")
             imported = modules[:-1]
             imports = [
-                f"importlib.import_module({f'{PACKAGE_NAME}.{module}'!r}).executed()"
+                f"importlib.import_module('{PACKAGE_NAME}.{module.replace('/', '.')}').executed()"
                 for module in imported
             ]
             (root / "runner.py").write_text(
