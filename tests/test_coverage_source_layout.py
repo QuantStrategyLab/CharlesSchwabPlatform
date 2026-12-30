@@ -75,6 +75,13 @@ def coverage_report_config():
     return pyproject()["tool"]["coverage"]["report"]
 
 
+def write_modules(pkg_root, modules):
+    for module in modules:
+        path = pkg_root / f"{module}.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(SYNTHETIC_MODULE, encoding="utf-8")
+
+
 def declared_production_sources():
     pkg_dir = ROOT / SOURCE_ROOT
     modules = sorted(
@@ -151,10 +158,7 @@ class CoverageSourceLayoutTests(unittest.TestCase):
             for package in packages:
                 (pkg_root / package).mkdir()
                 (pkg_root / package / "__init__.py").write_text("", encoding="utf-8")
-            for module in modules:
-                path = pkg_root / f"{module}.py"
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(SYNTHETIC_MODULE, encoding="utf-8")
+            write_modules(pkg_root, modules)
             (pkg_root / packages[0] / "synthetic_service.py").write_text(
                 SYNTHETIC_MODULE, encoding="utf-8"
             )

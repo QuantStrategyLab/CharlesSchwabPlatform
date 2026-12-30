@@ -823,19 +823,9 @@ def test_prepare_preserves_projected_external_flow_only_when_opted_in():
     assert "externalFlow" not in publisher.prepare_sync_payload(body)
 
 
-def _flow_report(rows=None):
-    from test_external_flow_snapshot import TX, END
-    report = _valid_report()
-    report["account_external_flows"] = {
-        "account_hash": "synthetic-account-hash", "period_start": "2026-09-01T00:00:00Z",
-        "period_end": END, "currency": "USD", "transactions": [TX] if rows is None else rows,
-        "daily": True, "source_complete": False,
-    }
-    return report
-
-
 def test_main_uses_same_exact_opt_in_for_projection_and_prepare():
-    report = _flow_report()
+    from test_external_flow_snapshot import with_flows
+    report = with_flows(_valid_report())
     project = publisher.project_schwab_account_facts_history
     def fixed_projection(value, **kwargs):
         return project(value, **(kwargs | {"now": datetime(2026, 10, 1, 1, 20, tzinfo=timezone.utc)}))
@@ -897,9 +887,9 @@ def test_external_flow_opt_in_preserves_independent_positions_opt_in(scope):
 
 @pytest.mark.parametrize("case", ["fresh", "stale", "missing"])
 def test_scheduled_probe_requires_a_fresh_lookback(case, capsys):
-    from test_external_flow_snapshot import TX
+    from test_external_flow_snapshot import TX, with_flows
 
-    report = _flow_report([TX | {"type": "ELECTRONIC_FUND", "time": "2026-09-10T10:00:00Z"}])
+    report = with_flows(_valid_report(), [TX | {"type": "ELECTRONIC_FUND", "time": "2026-09-10T10:00:00Z"}])
     if case == "missing":
         report.pop("account_external_flows")
     prefix = "gs://example-bucket/execution-reports/charles_schwab/soxl_soxx_trend_income/"
