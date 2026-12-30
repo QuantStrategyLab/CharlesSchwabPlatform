@@ -22,10 +22,10 @@ def _env_value(name: str) -> str:
 def test_execution_report_gcs_uri_uses_public_placeholder() -> None:
     value = _env_value("EXECUTION_REPORT_GCS_URI")
 
-    assert value == "gs://your-bucket/execution-reports"
+    assert value == "gs://<bucket>/execution-reports"
     parsed = urlsplit(value)
     assert parsed.scheme == "gs"
-    assert parsed.netloc == "your-bucket"
+    assert parsed.netloc == "<bucket>"
     assert parsed.path == "/execution-reports"
     assert not parsed.query
     assert not parsed.fragment

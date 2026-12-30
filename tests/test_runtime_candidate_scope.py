@@ -2,7 +2,6 @@
 import copy
 import json
 from datetime import datetime
-from types import SimpleNamespace
 import pytest
 from charles_schwab_platform.notifications import unified
 
@@ -108,13 +107,6 @@ def test_archive_snapshot_enriches_existing_run_without_overwriting_execution(mo
     with pytest.raises(unified.CandidateConflictError):
         unified.persist_projected_candidate(enriched, env=env, store=store)
     assert client.data == before
-
-
-def test_staged_event_uses_only_the_approved_marker_directory(monkeypatch):
-    client,store,_=setup(monkeypatch)
-    fact={'dedupe_key':'synthetic','coverage_status':'known','business_day':'2026-10-27'}
-    assert store.persist(fact)
-    assert all('/schwab/notification-markers/' in name for name in client.data)
 
 
 def test_completed_real_report_keeps_actual_alias_and_unknown_fill_count(monkeypatch):

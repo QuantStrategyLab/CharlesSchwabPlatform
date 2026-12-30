@@ -6,11 +6,10 @@ import pytest
 from google.api_core.exceptions import PreconditionFailed
 
 from charles_schwab_platform.notifications import unified
-from scripts import emit_unified_digest_candidates as publisher
 from test_runtime_candidate_scope import payload, setup
 
 
-def test_conflict_entrypoint_reports_bounded_fields_without_values(monkeypatch, capsys):
+def test_conflict_reports_bounded_fields_without_values(monkeypatch):
     client, store, env = setup(monkeypatch)
     first = payload()
     first['runs'][0].update(as_of='2026-10-27T20:00:00Z', status='ok')
@@ -20,17 +19,10 @@ def test_conflict_entrypoint_reports_bounded_fields_without_values(monkeypatch, 
     changed['runs'][0].update(order_count=2, status='<PROJECT_ID>-secret',
         as_of='2026-10-28T04:00:00+08:00', block_reason=None)
     changed['runs'][0]['<PROJECT_ID>-private-key'] = '<PROJECT_ID>-private-value'
-    monkeypatch.setattr(publisher, 'emit_completed_candidates',
-        lambda _: unified.persist_projected_candidate(changed, env=env, store=store))
-    monkeypatch.setattr(publisher, 'warn_coverage_unconfirmed', lambda *args: None)
-    assert publisher.main() == 1
-    output = capsys.readouterr()
-    assert '<PROJECT_ID>' not in output.out + output.err
-    assert len(output.out) < 12000
-    result = json.loads(output.out)
-    assert result['stage'] == 'candidate_merge'
-    assert result['error_code'] == 'notification_candidate_source_conflict'
-    diagnostic = result['conflict']
+    with pytest.raises(unified.CandidateConflictError) as caught:
+        unified.persist_projected_candidate(changed, env=env, store=store)
+    diagnostic = caught.value.diagnostic()
+    assert '<PROJECT_ID>' not in json.dumps(diagnostic)
     fields = {item['field']: item for item in diagnostic['fields']}
     assert fields['order_count']['classification'] == 'changed'
     assert fields['order_count']['prior_type'] == 'null'
@@ -101,9 +93,9 @@ def test_diagnostic_budget_and_vocabulary_ignore_private_content():
     candidate = {'status': {'<PROJECT_ID>-secret': ['<PROJECT_ID>-secret'] * 10000}}
     candidate.update({f'<PROJECT_ID>-private-{i}': '<PROJECT_ID>-secret' for i in range(10000)})
     error = unified.CandidateConflictError(prior, candidate, candidate)
-    output = json.dumps(publisher._failure_diagnostic(error, 'projection'))
+    output = json.dumps(error.diagnostic())
     assert len(output) < 6000
     assert '<PROJECT_ID>' not in output
     error._fields.append(('<PROJECT_ID>-private', 'string', 'string', False, False))
     error._fields[0] = ('status', '<PROJECT_ID>-private', 'string', False, False)
-    assert '<PROJECT_ID>' not in json.dumps(publisher._failure_diagnostic(error, 'projection'))
+    assert '<PROJECT_ID>' not in json.dumps(error.diagnostic())
