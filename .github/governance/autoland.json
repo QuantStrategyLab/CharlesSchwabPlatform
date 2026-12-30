@@ -1,5 +1,3 @@
 {
-  "ops_dispatch": [
-    "runtime-guard.yml"
-  ]
+  "ops_dispatch": []
 }
