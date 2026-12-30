@@ -391,3 +391,12 @@ def test_submicrosecond_event_is_retained_as_unqualified_not_silently_dropped():
         {"account_hash": "synthetic-account-hash", "observed_finished_at": END}, raw, enabled=True,
     )["externalFlow"]["windows"][0]
     assert window["coverage"] == "incomplete"
+
+
+def with_flows(report, rows=None):
+    report["account_external_flows"] = {
+        "account_hash": "synthetic-account-hash", "period_start": "2026-09-01T00:00:00Z",
+        "period_end": END, "currency": "USD", "transactions": [TX] if rows is None else rows,
+        "daily": True, "source_complete": False,
+    }
+    return report

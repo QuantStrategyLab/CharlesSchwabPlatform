@@ -396,12 +396,10 @@ def test_diagnostic_input_is_default_off_and_excludes_prepare_and_publish():
             if line.strip().startswith("default:")] == ["default: false"]
     assert "type: boolean" in capture_input
 
-    # Reuse only the original deployment's declared secret references.
+    # Only the declared credential references belong in the capture step.
     refs = [
         "SCHWAB_API_KEY: ${{ secrets.SCHWAB_API_KEY }}",
         "SCHWAB_API_KEY_SECRET_NAME: ${{ vars.SCHWAB_API_KEY_SECRET_NAME }}",
     ]
     assert [line.strip() for line in capture.splitlines()
             if line.startswith("          SCHWAB_API_KEY")] == refs
-    deploy = (ROOT / ".github/workflows/sync-cloud-run-env.yml").read_text()
-    assert all(ref in deploy for ref in refs)

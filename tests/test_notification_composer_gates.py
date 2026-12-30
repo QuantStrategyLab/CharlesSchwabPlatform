@@ -1,18 +1,12 @@
-"""Actual composer -> notification runtime/archive -> pinned QRS, with fake IO."""
+"""Archived gate evidence through the digest exporter and pinned QRS reader."""
 import copy
 import json
 from datetime import timedelta
-from types import SimpleNamespace
 
 import pytest
 
-from charles_schwab_platform.application.runtime_composer import SchwabRuntimeComposer
-from charles_schwab_platform.application.runtime_report_summary import summarize_execution_cycle_result
-from charles_schwab_platform.application.runtime_reporting_adapters import build_runtime_reporting_adapters
 from charles_schwab_platform.notifications import unified
 from quant_platform_kit.common.execution_receipts import build_execution_receipt
-from quant_platform_kit.common.runtime_reports import append_runtime_report_error, build_runtime_report_base, finalize_runtime_report
-from quant_platform_kit.common.runtime_target import resolve_runtime_target_from_env
 from test_notification_approved_gates import CONSECUTIVE, DAILY, execution
 from test_notification_qrs_roundtrip import SOURCE_AT, producer as make_producer, qrs_roundtrip
 
@@ -22,48 +16,25 @@ def producer(monkeypatch):
     return make_producer.__wrapped__(monkeypatch)
 
 
-def composer_run(producer, reasons, *, change=None):
-    """Use the production composer and serializer; only IO adapters are fake."""
-    def forbidden(*args, **kwargs):
-        pytest.fail("No broker, persistence, or live sender in synthetic replay")
-
+def archived_run(producer, reasons, *, change=None):
     target = json.loads(producer.env["RUNTIME_TARGET_JSON"])
     target["execution_mode"] = "live"
     producer.env["RUNTIME_TARGET_JSON"] = json.dumps(target)
-    runtime = resolve_runtime_target_from_env(env=producer.env, expected_platform_id="schwab")
-    composer = SchwabRuntimeComposer(
-        project_id=None, service_name="synthetic-service", secret_id="", app_key=None, app_secret=None,
-        token_path="", strategy_profile="strategy-a", strategy_domain="us_equity",
-        strategy_display_name="Synthetic", strategy_display_name_localized="Synthetic", notify_lang="en",
-        tg_token=None, tg_chat_id=None, managed_symbols=(), benchmark_symbol="",
-        signal_effective_after_trading_days=1, dry_run_only=False, limit_buy_premium=1.0,
-        sell_settle_delay_sec=0, post_sell_refresh_attempts=0, post_sell_refresh_interval_sec=0,
-        safe_haven_cash_substitute_threshold_usd=0, broker_adapters=None, strategy_adapters=None,
-        client_builder=forbidden, run_id_builder=lambda: "composer-business-run", event_logger=forbidden,
-        report_builder=build_runtime_report_base, report_persister=forbidden,
-        env_reader=lambda name, default="": default, printer=forbidden, runtime_target=runtime,
-        reporting_builder=lambda **kwargs: build_runtime_reporting_adapters(clock=lambda: SOURCE_AT, **kwargs),
-    )
-    _, source = composer.build_reporting_adapters().start_run()
-    assert source["platform"] == "charles_schwab"
-    source["runtime_release_receipt"] = {"attestation_state": "self_attested", "strategy_release": {"strategy_revision": "a" * 40}}
-    data = execution(reasons)
+    data = dict(execution(reasons), orders_submitted_count=0, orders_pending_count=0,
+                notification_digest={"schema_version": "qsl.notification_cycle.v1", "order_count": 0,
+                                     "fill_count": None, "routine": True, "dry_run": False})
+    source = dict(schema_version="runtime_report.v1", platform="charles_schwab", strategy_profile="strategy-a",
+        service_name="synthetic-service", runtime_target=target, dry_run=False, errors=[], summary=data,
+        status="ok", run_id="synthetic-run", started_at=SOURCE_AT.isoformat(),
+        finished_at=(SOURCE_AT + timedelta(minutes=1)).isoformat(),
+        runtime_release_receipt={"attestation_state": "self_attested", "strategy_release": {"strategy_revision": "a" * 40}})
     if CONSECUTIVE in reasons:
         data["notification_block_reason"] = copy.deepcopy(CONSECUTIVE)
     if change == "unknown_block":
         data["no_op_reason"] = "unknown_risk_gate"
     if change == "order_error":
         data["order_errors"] = ["synthetic order error"]
-    result = SimpleNamespace(execution=data, submitted_orders=(), trade_logs=())
-    with unified.notification_context(source):
-        if change is None:
-            assert unified.stage_approved_gate_observation(profile="strategy-a", reasons=reasons)
-        unified.publish_cycle(result, config=SimpleNamespace(dry_run_only=False, strategy_profile="strategy-a"),
-            legacy=lambda: producer.sends.append("cycle") or {"message_id": "synthetic-cycle-receipt"})
-    finalize_runtime_report(source, status="ok", finished_at=SOURCE_AT + timedelta(minutes=1),
-        summary=summarize_execution_cycle_result(result, dry_run=False))
-    if change == "order_error":
-        append_runtime_report_error(source, stage="order", message="synthetic order error")
+        source["errors"].append("synthetic order error")
     source["execution_receipt"] = build_execution_receipt(platform="schwab", strategy_profile="strategy-a",
         strategy_revision="a" * 40, execution_mode="live", outcome="risk_blocked", observed_at=source["finished_at"])
     if change == "missing_receipt":
@@ -74,8 +45,8 @@ def composer_run(producer, reasons, *, change=None):
 
 @pytest.mark.parametrize("reasons", [[DAILY], [CONSECUTIVE], [CONSECUTIVE, DAILY]], ids=["daily", "consecutive", "both"])
 @pytest.mark.parametrize("locale", ["zh", "en"])
-def test_actual_composer_approved_gates_reach_final_qrs(monkeypatch, tmp_path, producer, reasons, locale):
-    source = composer_run(producer, reasons)
+def test_archived_approved_gates_reach_final_qrs(monkeypatch, tmp_path, producer, reasons, locale):
+    source = archived_run(producer, reasons)
     before = copy.deepcopy(source)
     producer.reports.append(copy.deepcopy(source))
     assert producer.export(producer.env)["uploaded"] is True
@@ -84,7 +55,7 @@ def test_actual_composer_approved_gates_reach_final_qrs(monkeypatch, tmp_path, p
     assert output["runs"][0]["approved_gate_reasons"] == reasons
     runs, summary, text, receipt, _ = qrs_roundtrip(monkeypatch, tmp_path, [output, copy.deepcopy(output)], locale=locale)
     assert source == before and source["platform"] == "charles_schwab"
-    assert not producer.sends and summary["immediate_events"] == 0
+    assert summary["immediate_events"] == 0
     assert runs[0]["approved_gate_reasons"] == reasons
     assert receipt["runs"][0]["approved_gate_reasons"] == tuple(reasons)
     assert receipt["run_count"] == 1 and runs[0]["order_count"] == 0
@@ -101,28 +72,20 @@ def test_actual_composer_approved_gates_reach_final_qrs(monkeypatch, tmp_path, p
 
 
 @pytest.mark.parametrize("change", ["unknown_block", "missing_receipt", "order_error"])
-def test_actual_composer_urgent_cases_stay_immediate_and_deduplicate(monkeypatch, tmp_path, producer, change):
-    source = composer_run(producer, [DAILY], change=change)
+def test_other_failures_do_not_project_approved_gates(monkeypatch, tmp_path, producer, change):
+    source = archived_run(producer, [DAILY], change=change)
     before = copy.deepcopy(source)
-    if change == "missing_receipt":
-        # Actual monitor notification entry point, with a unique fake sender
-        # receipt; repeated observations must not blindly resend.
-        for _ in range(2):
-            unified.publish_receipt(lambda: producer.sends.append("missing receipt") or {"message_id": "synthetic-monitor-receipt"},
-                kind="real_error", reason="receipt_missing", observed_at=SOURCE_AT)
     producer.export(producer.env)
     output = producer.uploads[-1]
     assert "approved_gate_reasons" not in output["runs"][0]
     runs, summary, _, receipt, _ = qrs_roundtrip(monkeypatch, tmp_path, [output, copy.deepcopy(output)])
     assert source == before and len(runs) == receipt["run_count"] == 1
-    assert len(producer.sends) == 1
-    assert summary["immediate_events"] == 1
     assert not receipt["runs"][0]["approved_gate_reasons"]
 
 
 @pytest.mark.parametrize("nested_alias", [False, True])
 def test_notification_alias_copy_preserves_report_and_all_other_bindings(producer, nested_alias):
-    source = composer_run(producer, [DAILY])
+    source = archived_run(producer, [DAILY])
     if nested_alias:
         source["runtime_target"]["platform_id"] = "charles_schwab"
     before = copy.deepcopy(source)

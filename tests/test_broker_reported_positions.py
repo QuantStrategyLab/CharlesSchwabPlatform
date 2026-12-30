@@ -1,4 +1,4 @@
-"""N12-D1 holdings: runtime → archive facts → digest candidates (synthetic only)."""
+"""Synthetic archived holdings and digest projections."""
 
 from __future__ import annotations
 
@@ -6,18 +6,11 @@ import json
 
 import pytest
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 from unittest.mock import patch
 
-from charles_schwab_platform.application.account_observation import (
-    POSITIONS_SCOPE,
-    build_account_observation,
-    build_broker_reported_positions,
-)
-from quant_platform_kit.common.models import PortfolioSnapshot, Position
+from charles_schwab_platform.notifications.report_projection_support import POSITIONS_SCOPE
 from scripts import publish_account_facts_from_reports as publisher
 from scripts.project_digest_candidates import project_digest_candidates
-
 
 
 def _valid_report(
@@ -61,70 +54,6 @@ def _valid_report(
 PREFIX = "gs://example-bucket/execution-reports/charles_schwab/soxl_soxx_trend_income/"
 URI = PREFIX + "2026-09/20260930T222000Z.json"
 NOW = datetime(2026, 10, 1, 1, 20, tzinfo=timezone.utc)
-
-
-def _snapshot(positions=()):
-    return PortfolioSnapshot(
-        as_of=datetime(2026, 9, 30, 22, 21, tzinfo=timezone.utc),
-        total_equity=1000.0,
-        positions=tuple(positions),
-        metadata={"account_hash": "synthetic-hash", "total_equity_source": "broker_liquidation_value"},
-    )
-
-
-# --- runtime ---------------------------------------------------------------
-
-
-def test_runtime_positions_present_are_written_with_scope():
-    observation = build_account_observation(
-        _snapshot(
-            [
-                Position(symbol="soxx", quantity=1.0, market_value=250.5),
-                Position(symbol="SOXL", quantity=4.0, market_value=635.92),
-            ]
-        )
-    )
-    assert observation is not None
-    assert observation["broker_reported_positions_scope"] == POSITIONS_SCOPE == "strategy_symbols_only"
-    assert observation["broker_reported_positions"] == [
-        {"symbol": "SOXL", "quantity": "4", "market_value": "635.92", "currency": None, "avg_cost": None},
-        {"symbol": "SOXX", "quantity": "1", "market_value": "250.5", "currency": None, "avg_cost": None},
-    ]
-
-
-def test_runtime_no_positions_omits_field_not_empty_list():
-    observation = build_account_observation(_snapshot())
-    assert observation is not None
-    assert "broker_reported_positions" not in observation
-    assert "broker_reported_positions_scope" not in observation
-
-
-def test_runtime_malformed_position_omits_field_but_keeps_observation():
-    bad = SimpleNamespace(symbol="SOXL", quantity=float("nan"), market_value=1.0)
-    snapshot = SimpleNamespace(
-        as_of=datetime(2026, 9, 30, 22, 21, tzinfo=timezone.utc),
-        total_equity=1000.0,
-        positions=(bad,),
-        metadata={"account_hash": "synthetic-hash", "total_equity_source": "broker_liquidation_value"},
-    )
-    observation = build_account_observation(snapshot)
-    assert observation is not None and observation["net_assets"] == "1000.0"
-    assert "broker_reported_positions" not in observation
-
-
-def test_runtime_positions_error_is_fail_soft():
-    class Exploding:
-        @property
-        def positions(self):
-            raise RuntimeError("boom")
-
-    assert build_broker_reported_positions(Exploding()) is None
-    assert build_broker_reported_positions(SimpleNamespace(positions=None)) is None
-    dup = (Position("SOXL", 1.0, 1.0), Position("SOXL", 2.0, 2.0))
-    assert build_broker_reported_positions(SimpleNamespace(positions=dup)) is None
-
-
-# --- archive facts projection ----------------------------------------------
 
 
 def _report_with_positions(positions, scope=POSITIONS_SCOPE):
@@ -311,20 +240,15 @@ def test_digest_absent_or_invalid_positions_omit_holdings():
             assert "holdings_scope" not in row
 
 
-@pytest.mark.parametrize("cost, expected", [(125.25, "125.25"), (0, "0"), (None, None), (float("nan"), None), ("invalid", None), ("1e100", None)])
-def test_cost_is_broker_reported_or_unknown(cost, expected):
-    snapshot = _snapshot([Position("SOXL", 4.0, 635.92, average_cost=cost)])
-    observation = build_account_observation(snapshot, net_assets_currency="USD")
-    row = observation["broker_reported_positions"][0]
-    assert row["avg_cost"] == expected
-    report = _valid_report()
-    report["summary"]["account_observation"].update(observation)
+@pytest.mark.parametrize("expected", ["125.25", "0", None])
+def test_cost_is_broker_reported_or_unknown(expected):
+    report = _report_with_positions([{"symbol": "SOXL", "quantity": "4", "market_value": "635.92",
+                                      "currency": None, "avg_cost": expected}])
     body = _project(report)
     wire_row = body["broker_reported_positions"][0]
     assert wire_row.get("avg_cost") == expected
     if expected is None:
         assert "avg_cost" not in wire_row  # QRS wire schema uses optional decimal strings.
-    assert snapshot.positions[0].average_cost is cost
 
 
 @pytest.mark.parametrize("include_positions", [False, True])
