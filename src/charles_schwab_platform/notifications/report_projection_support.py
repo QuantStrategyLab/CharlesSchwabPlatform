@@ -134,6 +134,30 @@ def project_positions(observation: Mapping[str, Any]) -> list[dict[str, Any]] | 
     return rows
 
 
+def expected_account_hash_from_selector(account_selector: Any) -> str | None:
+    """Resolve only an explicit single-account selector; preserve legacy live lookup."""
+
+    if account_selector is None:
+        return None
+    if isinstance(account_selector, str):
+        selectors = (account_selector,)
+    else:
+        try:
+            selectors = tuple(account_selector)
+        except TypeError:
+            raise ValueError("Schwab account selector is invalid") from None
+    if not selectors:
+        return None
+    if len(selectors) != 1:
+        raise ValueError("Schwab account selector must identify at most one account")
+    selector = selectors[0]
+    if not isinstance(selector, str) or not selector.strip():
+        raise ValueError("Schwab account selector is invalid")
+    if selector == "live":
+        return None
+    return selector
+
+
 def account_hash_matches(expected: object, observed: object) -> bool:
     """Preserve exact IDs; compare Schwab's 64-digit hex digest by its bytes."""
     if not isinstance(expected, str) or not isinstance(observed, str):
