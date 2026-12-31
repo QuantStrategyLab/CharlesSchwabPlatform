@@ -1,1 +1,1 @@
-"""CharlesSchwabPlatform execution runtime package."""
+"""Schwab portfolio, account reporting and digest adapters."""

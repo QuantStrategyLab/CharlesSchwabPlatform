@@ -4,8 +4,6 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 
-from .block_reason import decision_block_reason
-
 
 def _number(value):
     try:
@@ -38,25 +36,6 @@ def clean_gate_reasons(values):
             return []
         clean.append(reason)
     return clean
-
-
-def decision_gate_reasons(decision):
-    flags = {flag for flag in (getattr(decision, "risk_flags", ()) or ()) if str(flag).startswith("rejected:")}
-    if flags != {"rejected:circuit_breaker"}:
-        return []
-    reason = decision_block_reason(decision)
-    return clean_gate_reasons([reason]) if reason else []
-
-
-def daily_gate_reasons(admission, snapshot, resolution, formula):
-    if (not isinstance(formula, Mapping) or formula.get("pct_max") != 0.05 or formula.get("pct_min") != 0.01
-            or formula.get("equity_scale_usd", formula.get("E0_usd")) != 2000):
-        return []
-    if (set(admission.reason_codes or ()) != {"DAILY_LOSS_LIMIT_EXCEEDED"}
-            or snapshot is None or resolution.reason != "formula" or resolution.status != "valid"):
-        return []
-    return clean_gate_reasons([dict(reason_code="daily_loss_limit_exceeded",
-        observed_value=snapshot.daily_loss_usd, limit=resolution.limit_usd, equity_usd=snapshot.equity_usd)])
 
 
 def approved_block_reasons(execution, *, order_count, dry_run=False):

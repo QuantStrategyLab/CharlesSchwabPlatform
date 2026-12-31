@@ -1,2 +1,0 @@
-"""Entrypoint helpers for CharlesSchwabPlatform."""
-
