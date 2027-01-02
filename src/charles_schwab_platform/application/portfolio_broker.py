@@ -4,7 +4,7 @@ import logging
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal as D
 from functools import lru_cache, wraps
 from hashlib import sha256
@@ -12,13 +12,15 @@ from zoneinfo import ZoneInfo
 
 from httpx import Response
 from schwab.client import Client
+from schwab.orders.common import Session
 from schwab.orders.equities import equity_buy_limit, equity_sell_limit
 from quant_platform_kit.portfolio_book.broker import (
-    Account, Answer, Capabilities, Cash, Fill, History, Movement, Order, OrderRecord, Position, Quote,
+    REGULAR, Account, Answer, Capabilities, Cash, Fill, History, Movement, Order, OrderRecord, Position, Quote,
 )
 from quant_platform_kit.portfolio_book.reconciliation import FINAL
 
 ZERO = D(0)
+SESSIONS = {"regular": Session.NORMAL, "pre_market": Session.AM, "post_market": Session.PM}
 STATUS = {**dict.fromkeys((s.value for s in Client.Order.Status), "working"),
           "UNKNOWN": "unknown", "REJECTED": "rejected", "FILLED": "filled", "EXPIRED": "expired",
           "CANCELED": "cancelled", "REPLACED": "cancelled"}
@@ -35,6 +37,11 @@ class Settings:
     max_pending_fee: D = ZERO
     history_days: int = 30
     row_limit: int = 3000
+    enabled_sessions: frozenset[str] | list[str] = REGULAR
+
+    def __post_init__(self):
+        if not frozenset(self.enabled_sessions) <= SESSIONS.keys():
+            raise ValueError("unsupported_session")
 
 def _read(fn):
     @wraps(fn)
@@ -113,7 +120,7 @@ def _orders(rows):
         yield row
         yield from _orders(row.get("childOrderStrategies", []))
 
-def _order(row, currency):
+def _order(row, currency, sessions):
     legs = row.get("orderLegCollection", [])
     if len(legs) != 1 or legs[0]["instrument"]["assetType"] != "EQUITY":
         return
@@ -121,7 +128,7 @@ def _order(row, currency):
     side = {"BUY": "buy", "SELL": "sell"}.get(leg["instruction"])
     if not side: return
     kind = row["orderType"]
-    if kind == "LIMIT" and row.get("duration") == "DAY" and row.get("session") == "NORMAL":
+    if kind == "LIMIT" and row.get("duration") == "DAY" and row.get("session") in sessions:
         kind = "limit"
     terms = Order(leg["instrument"]["symbol"], side, _number(leg["quantity"]),
                   _number(row["price"]) if row.get("price") is not None else None, kind)
@@ -159,10 +166,12 @@ class PortfolioBroker:
     def __init__(self, client, account_hash, settings=Settings(), *, now=lambda: datetime.now(timezone.utc), daily=None):
         self.client, self.key, self.cfg = client, account_hash, settings
         self.zone, self.now, self.daily = ZoneInfo(settings.timezone), now, daily
+        self._sessions = {SESSIONS[name].value for name in REGULAR | frozenset(settings.enabled_sessions)}
         _configure(client)
         self.capabilities = Capabilities(False, "next_day", D(1), frozenset({"limit"}),
             frozenset({"deposit", "withdrawal", "dividend", "tax", "interest", "fee", "other"}),
-            False, _number(settings.max_pending_fee))
+            False, _number(settings.max_pending_fee), supported_sessions=frozenset(SESSIONS),
+            session_opens={"pre_market": time(8), "post_market": time(16, 5)})
 
     def _page(self, transactions, left, right):
         if transactions:
@@ -223,7 +232,7 @@ class PortfolioBroker:
 
     def _executions(self, since):
         rows, complete = self._history(since)
-        return [pair for r in rows if (pair := _order(r, self.cfg.currency))], complete
+        return [pair for r in rows if (pair := _order(r, self.cfg.currency, self._sessions))], complete
 
     @_read
     def orders(self, since) -> History[OrderRecord]:
@@ -251,7 +260,7 @@ class PortfolioBroker:
     def movements(self, since) -> History[Movement]:
         # The fills carry these trades, or did before they were folded. An order can be much older than its trade.
         orders, complete = self._history(None)
-        represented = {pair[0].id for r in orders if (pair := _order(r, self.cfg.currency)) and pair[1]}
+        represented = {pair[0].id for r in orders if (pair := _order(r, self.cfg.currency, self._sessions)) and pair[1]}
         rows, ok = self._history(since, True)
         # A pending or invalid row moves no money. It counts from the day on which it is valid.
         rows = [t for t in rows if t.get("status", "VALID") == "VALID"]
@@ -287,14 +296,16 @@ class PortfolioBroker:
             pass
         return Answer("unknown")
 
-    def submit(self, order: Order, tag: str) -> Answer:
+    def submit(self, order: Order, tag: str, *, session: str = "regular") -> Answer:
+        if session not in self.cfg.enabled_sessions:
+            return Answer("rejected")
         if not (order.kind == "limit" and order.side in ("buy", "sell") and order.symbol and ":" not in order.symbol
                 and isinstance(order.limit, D) and order.limit.is_finite() and order.limit > 0
                 and isinstance(order.quantity, D) and order.quantity.is_finite() and order.quantity > 0
                 and order.quantity == order.quantity.to_integral()):
             return Answer("rejected")
         build = equity_buy_limit if order.side == "buy" else equity_sell_limit
-        spec = build(order.symbol, int(order.quantity), format(order.limit, "f")).build()
+        spec = build(order.symbol, int(order.quantity), format(order.limit, "f")).set_session(SESSIONS[session]).build()
         return self._write(self.client.place_order, self.key, spec)
 
     def cancel(self, id: str) -> Answer:
