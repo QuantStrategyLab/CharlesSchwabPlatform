@@ -427,3 +427,51 @@ def test_probe_can_observe_fees_even_when_cash_is_unproved(monkeypatch):
         probe.probe(c, KEY, Settings(), ["LATE"], {}, out)
     assert out["margin"] and out["charges_present"] and not out["same_day_fee"] and not out["fee_dates_match"]
     assert not out["cash_exact"] and not out["all_quotes_realtime"]
+
+
+@pytest.mark.parametrize("session,code", [("regular", "NORMAL"), ("pre_market", "AM"), ("post_market", "PM")])
+def test_session_terms_and_readback(session, code):
+    from datetime import time
+
+    c = ClientDouble()
+    default = adapter(c)
+    assert default.cfg.enabled_sessions == frozenset({"regular"})
+    assert default.capabilities.supported_sessions == {"regular", "pre_market", "post_market"}
+    assert default.capabilities.session_opens == {"pre_market": time(8), "post_market": time(16, 5)}
+    b = adapter(c, enabled_sessions=[session])
+    options = {} if session == "regular" else {"session": session}
+    assert b.submit(BUY, "", **options) == Answer("accepted", "1")
+    row, = c.orders
+    assert (row["orderType"], row["session"], row["duration"]) == ("LIMIT", code, "DAY")
+    assert b.orders(START).rows[0].order == BUY
+    assert default.orders(START).rows[0].order.kind == ("limit" if session == "regular" else "LIMIT")
+    row["duration"] = "GOOD_TILL_CANCEL"
+    assert b.orders(START).rows[0].order.kind == "LIMIT"
+
+
+def test_no_overnight_roll_or_unsupported_writes():
+    c = ClientDouble()
+    c.now = NOW.replace(hour=22)
+    b = adapter(c, enabled_sessions=["pre_market", "post_market"])
+    for session in ("overnight", "weekend", "unknown"):
+        assert b.submit(BUY, "", session=session) == Answer("rejected")
+    assert adapter(c).submit(BUY, "", session="pre_market") == Answer("rejected")
+    assert not c.writes and not c.calls
+    assert b.orders(START).closed_through == NOW.date() - timedelta(days=1)
+    for name in ("overnight", "weekend", "unknown"):
+        with pytest.raises(ValueError, match="unsupported_session"):
+            adapter(c, enabled_sessions=["regular", name])
+
+
+def test_evening_sale_uses_broker_settlement_across_midnight():
+    c = ClientDouble()
+    c.now = NOW.replace(hour=19)
+    b = adapter(c, enabled_sessions=["post_market"])
+    assert b.submit(replace(BUY, side="sell"), "", session="post_market") == Answer("accepted", "1")
+    c.fill(3)
+    c.fields["unsettledCash"] = 12
+    assert b.account().cash["USD"].settled == c.cash - 12
+    c.now += timedelta(hours=6)
+    assert b.account().cash["USD"].settled == c.cash - 12
+    c.fields["unsettledCash"] = 0
+    assert b.account().cash["USD"].settled == c.cash

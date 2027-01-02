@@ -23,6 +23,14 @@ special here.
 - Orders older than 60 days are not in the API. Cancel an open manual order
   of that age before the start.
 
+`adapter.enabled_sessions` defaults to `["regular"]`. The list can also include
+`pre_market` (`AM` from 08:00 New York time) and `post_market` (`PM` from
+16:05), both with `DAY` duration. The library offers no overnight session.
+The job uses the broker's settled cash fields. All supported settings keep
+the local date for closed history. Extended order rows, nighttime quotes
+and the broker's date boundary at night are unverified. A real-account
+probe must confirm them before enabling extended sessions in PAPER or LIVE.
+
 ## Daily account report
 
 [Deploy account reports](../.github/workflows/deploy-account-report.yml) on
